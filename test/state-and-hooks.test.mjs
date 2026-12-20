@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
-import { createTempDir, createTestRepo, removeTempDir } from './helpers.mjs';
+import { createTempDir, createTestRepo, removeTempDir, runCliSubprocess } from './helpers.mjs';
 import { runGit } from '../src/lib/git.mjs';
 import {
   createTaskRecord,
@@ -220,6 +220,43 @@ test('promote-skill writes .agents/skills/<slug>/SKILL.md and install-skill copi
       assert.equal(fs.lstatSync(skillFile).isSymbolicLink(), false);
       assert.match(fs.readFileSync(skillFile, 'utf8'), /^name:\s*scaffolding$/m);
     }
+
+    assert.throws(
+      () => installGlobalSkill({ targets: [getBundledSkillDir()] }),
+      /cannot be the same as or inside source/,
+    );
+    assert.throws(
+      () => installGlobalSkill({ targets: [path.join(getBundledSkillDir(), 'nested')] }),
+      /cannot be the same as or inside source/,
+    );
+
+    const fakeHome = path.join(tempTargetsRoot, 'fake-home');
+    fs.mkdirSync(fakeHome, { recursive: true });
+    const helpRes = runCliSubprocess(['install-skill', '--help'], {
+      cwd: tempTargetsRoot,
+      env: { HOME: fakeHome, USERPROFILE: fakeHome },
+    });
+    assert.equal(helpRes.status, 0, helpRes.stderr);
+    assert.match(helpRes.stdout, /Usage: harness install-skill/);
+    assert.equal(fs.existsSync(path.join(fakeHome, '.agents')), false);
+
+    const missingTargetRes = runCliSubprocess(['install-skill', '--target'], {
+      cwd: tempTargetsRoot,
+      env: { HOME: fakeHome, USERPROFILE: fakeHome },
+    });
+    assert.notEqual(missingTargetRes.status, 0);
+    assert.match(missingTargetRes.stderr, /--target requires a directory path/);
+    assert.equal(fs.existsSync(path.join(tempTargetsRoot, 'true')), false);
+
+    const dryJsonRes = runCliSubprocess(['install-skill', '--dry-run', '--json'], {
+      cwd: tempTargetsRoot,
+      env: { HOME: fakeHome, USERPROFILE: fakeHome },
+    });
+    assert.equal(dryJsonRes.status, 0, dryJsonRes.stderr);
+    const dryPayload = JSON.parse(dryJsonRes.stdout);
+    assert.equal(dryPayload.dryRun, true);
+    assert.equal(path.basename(dryPayload.sourceDir), 'scaffolding');
+    assert.deepEqual(dryPayload.targets, getDefaultGlobalSkillTargets(fakeHome));
   } finally {
     fixture.cleanup();
     removeTempDir(tempTargetsRoot);

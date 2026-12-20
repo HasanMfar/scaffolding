@@ -252,7 +252,19 @@ export function runCli(argv, { cwd = process.cwd() } = {}) {
     }
 
     case 'install-skill': {
-      const { flags } = parseArgs(rest, { booleanFlags: new Set(['dry-run', 'json']) });
+      const { flags } = parseArgs(rest, { booleanFlags: new Set(['dry-run', 'json', 'help', 'h']) });
+      if (flags.help || flags.h) {
+        console.log(`Usage: harness install-skill [--target <dir>] [--dry-run] [--json]
+
+Install the bundled global \`scaffolding\` skill as regular files (no symlinks).
+Default targets:
+  - ~/.agents/skills/scaffolding
+  - ~/.gemini/config/skills/scaffolding`);
+        return 0;
+      }
+      if (flags.target === true || flags.targets === true) {
+        throw new Error('Option --target requires a directory path.');
+      }
       const customTargets = asList(flags.target || flags.targets);
       const res = installGlobalSkill({
         ...(customTargets.length ? { targets: customTargets } : {}),

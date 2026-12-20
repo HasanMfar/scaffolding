@@ -102,18 +102,23 @@ export function installGlobalSkill({
     throw new Error(`Bundled skill directory not found at ${sourceDir}`);
   }
 
+  const resolvedSource = path.resolve(sourceDir);
   const installed = [];
   for (const target of targets) {
     const resolvedTarget = path.resolve(target);
+    const rel = path.relative(resolvedSource, resolvedTarget);
+    if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
+      throw new Error(`Install target "${resolvedTarget}" cannot be the same as or inside source "${resolvedSource}".`);
+    }
     if (!dryRun) {
       ensureDir(resolvedTarget);
-      copyRecursive(sourceDir, resolvedTarget);
+      copyRecursive(resolvedSource, resolvedTarget);
     }
     installed.push(resolvedTarget);
   }
 
   return {
-    sourceDir: path.resolve(sourceDir),
+    sourceDir: resolvedSource,
     targets: installed,
     dryRun,
   };

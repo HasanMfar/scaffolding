@@ -1,9 +1,9 @@
 ---
-name: coding-harness
-description: Use when setting up or running a Multi-Agent Coding Harness across T1/T2/T3 capability tiers, parallel Git worktrees, multiple IDEs/agents (Claude Code, Cursor, Windsurf, Copilot, Antigravity/Gemini, CLI), anti-slop verification gates, or cross-model skeptical auditing.
+name: scaffolding
+description: Use when setting up or running Scaffolding (Multi-Agent Coding Harness) across T1/T2/T3 capability tiers, parallel Git worktrees, multiple IDEs/agents (Claude Code, Cursor, Windsurf, Copilot, Antigravity/Gemini, CLI), anti-slop verification gates, or cross-model skeptical auditing.
 ---
 
-# Multi-Agent Coding Harness
+# Scaffolding — Multi-Agent Coding Harness
 
 Standard operating playbook for running multiple coding agents/IDEs in parallel or across separate sessions using the `harness` CLI without merge conflicts, context rot, or AI slop.
 

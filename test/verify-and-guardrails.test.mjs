@@ -93,7 +93,7 @@ test('verify enforces high-risk path gating (blocked for T2, allowed with human/
     assert.ok(blockedRes.failures.some((f) => f.includes('High-risk path gating blocked')));
 
     // With explicit human sign-off: passes!
-    const approvedRes = verifyTask(wt.worktreePath, 'T-202', { approvedBy: 'human:hasan' });
+    const approvedRes = verifyTask(wt.worktreePath, 'T-202', { approvedBy: 'human:alice' });
     assert.equal(approvedRes.ok, true);
     assert.equal(approvedRes.status, 'needs-review');
 

@@ -8,13 +8,13 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 export function getBundledSkillDir() {
-  return path.resolve(__dirname, '..', '..', 'skills', 'coding-harness');
+  return path.resolve(__dirname, '..', '..', 'skills', 'scaffolding');
 }
 
 export function getDefaultGlobalSkillTargets(homeDir = os.homedir()) {
   return [
-    path.join(homeDir, '.agents', 'skills', 'coding-harness'),
-    path.join(homeDir, '.gemini', 'config', 'skills', 'coding-harness'),
+    path.join(homeDir, '.agents', 'skills', 'scaffolding'),
+    path.join(homeDir, '.gemini', 'config', 'skills', 'scaffolding'),
   ];
 }
 

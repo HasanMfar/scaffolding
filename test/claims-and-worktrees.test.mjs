@@ -15,7 +15,7 @@ import {
 import { writeJson } from '../src/lib/fs-utils.mjs';
 
 test('Windows/WSL single-side guard blocks cross-filesystem paths and allows single-side paths', () => {
-  const wslCross = checkWindowsWslGuard('/mnt/c/Users/Hasan/repo', {
+  const wslCross = checkWindowsWslGuard('/mnt/c/Users/alice/repo', {
     platform: 'linux',
     env: { WSL_DISTRO_NAME: 'Ubuntu' },
   });
@@ -35,7 +35,7 @@ test('Windows/WSL single-side guard blocks cross-filesystem paths and allows sin
   });
   assert.equal(winCrossLegacy.ok, false);
 
-  const nativeWin = checkWindowsWslGuard('E:\\WORK\\Rubahak\\The Scaffolding', {
+  const nativeWin = checkWindowsWslGuard('C:\\Projects\\my-repo', {
     platform: 'win32',
     env: {},
   });

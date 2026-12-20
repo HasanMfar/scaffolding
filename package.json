@@ -1,8 +1,16 @@
 {
-  "name": "coding-harness",
+  "name": "scaffolding",
   "version": "1.0.0",
   "description": "Zero-dependency, Windows-native Multi-Agent Coding Harness CLI, rule sync, parallel worktree/claim store, and anti-slop verification gate.",
   "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HasanMfar/scaffolding.git"
+  },
+  "homepage": "https://github.com/HasanMfar/scaffolding#readme",
+  "bugs": {
+    "url": "https://github.com/HasanMfar/scaffolding/issues"
+  },
   "bin": {
     "harness": "./bin/harness.mjs"
   },
@@ -10,6 +18,7 @@
     "bin/",
     "src/",
     "skills/",
+    "LICENSE",
     "README.md"
   ],
   "engines": {
@@ -21,8 +30,8 @@
     "check-done": "node ./bin/harness.mjs sync-rules --check && node --test test/*.test.mjs"
   },
   "keywords": [
+    "scaffolding",
     "ai-agents",
-    "coding-harness",
     "multi-agent",
     "worktrees",
     "verification",

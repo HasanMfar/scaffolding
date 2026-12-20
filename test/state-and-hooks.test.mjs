@@ -16,7 +16,12 @@ import {
 import { writeJson } from '../src/lib/fs-utils.mjs';
 import { addWorktree, removeWorktree } from '../src/lib/worktree.mjs';
 import { runPreCommitChecks, scanTextForSecrets } from '../src/lib/hooks.mjs';
-import { installGlobalSkill, promoteRepoSkill } from '../src/lib/skills.mjs';
+import {
+  getBundledSkillDir,
+  getDefaultGlobalSkillTargets,
+  installGlobalSkill,
+  promoteRepoSkill,
+} from '../src/lib/skills.mjs';
 
 test('tasks.json enforces append/status-flip-only (blocks deletions and reordering)', () => {
   const t1 = createTaskRecord({ id: 'T-001', title: 'First', allowedFiles: ['a.mjs'] });
@@ -196,8 +201,15 @@ test('promote-skill writes .agents/skills/<slug>/SKILL.md and install-skill copi
     assert.match(skillBody, /name: no-raw-sql/);
     assert.match(skillBody, /Always use parameterized queries/);
 
-    const t1 = path.join(tempTargetsRoot, 'agents', 'coding-harness');
-    const t2 = path.join(tempTargetsRoot, 'gemini', 'coding-harness');
+    assert.equal(path.basename(getBundledSkillDir()), 'scaffolding');
+    const defaultTargets = getDefaultGlobalSkillTargets(tempTargetsRoot);
+    assert.deepEqual(defaultTargets, [
+      path.join(tempTargetsRoot, '.agents', 'skills', 'scaffolding'),
+      path.join(tempTargetsRoot, '.gemini', 'config', 'skills', 'scaffolding'),
+    ]);
+
+    const t1 = path.join(tempTargetsRoot, 'agents', 'scaffolding');
+    const t2 = path.join(tempTargetsRoot, 'gemini', 'scaffolding');
     const installed = installGlobalSkill({ targets: [t1, t2] });
     assert.equal(installed.targets.length, 2);
     for (const target of [t1, t2]) {
@@ -206,6 +218,7 @@ test('promote-skill writes .agents/skills/<slug>/SKILL.md and install-skill copi
       assert.equal(fs.existsSync(skillFile), true);
       assert.equal(fs.existsSync(refFile), true);
       assert.equal(fs.lstatSync(skillFile).isSymbolicLink(), false);
+      assert.match(fs.readFileSync(skillFile, 'utf8'), /^name:\s*scaffolding$/m);
     }
   } finally {
     fixture.cleanup();

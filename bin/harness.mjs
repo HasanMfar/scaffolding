@@ -43,7 +43,7 @@ Verification Gate & Cost-Tiered Validation:
 Hooks & Skills:
   hooks <install|run-pre-commit|check-secrets|check-protected>
   promote-skill <slug> [--mistake ...] [--rule ...] Promote repeat agent mistake into .agents/skills/<slug>/SKILL.md
-  install-skill [--target <dir>] [--dry-run]        Install global coding-harness skill to ~/.agents & ~/.gemini
+  install-skill [--target <dir>] [--dry-run]        Install global scaffolding skill to ~/.agents & ~/.gemini
 
 Run \`harness <command> --help\` for subcommand details.`);
 }
@@ -262,7 +262,7 @@ export function runCli(argv, { cwd = process.cwd() } = {}) {
         console.log(JSON.stringify(res, null, 2));
       } else {
         const prefix = res.dryRun ? '[DRY RUN] Would install' : 'Installed';
-        console.log(`${prefix} coding-harness skill from ${res.sourceDir} to:`);
+        console.log(`${prefix} scaffolding skill from ${res.sourceDir} to:`);
         for (const t of res.targets) console.log(`  - ${t}`);
       }
       return 0;

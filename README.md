@@ -1,6 +1,6 @@
-# Multi-Agent Coding Harness (`harness`)
+# Scaffolding (`harness`)
 
-Zero-dependency, Windows-native Node.js ESM CLI & global skill kit for running multiple coding agents and IDEs (Claude Code, Cursor, Windsurf, Copilot, Antigravity/Gemini, Codex CLI) in parallel or across separate sessions without merge conflicts, context rot, or AI slop.
+Zero-dependency, Windows-native Node.js ESM CLI & global `scaffolding` agent skill kit for running multiple coding agents and IDEs (Claude Code, Cursor, Windsurf, Copilot, Antigravity/Gemini, Codex CLI) in parallel or across separate sessions without merge conflicts, context rot, or AI slop.
 
 ## Key Capabilities
 
@@ -30,11 +30,25 @@ Zero-dependency, Windows-native Node.js ESM CLI & global skill kit for running m
 
 ## Installation
 
+### Option 1: Install the Global Agent Skill via `skills` CLI
+
 ```powershell
+npx skills add HasanMfar/scaffolding
+```
+
+### Option 2: Clone & Install Both the `harness` CLI and Global `scaffolding` Skill
+
+Requires Node.js >= 20 and Git.
+
+```powershell
+# Clone from GitHub
+git clone https://github.com/HasanMfar/scaffolding.git
+cd scaffolding
+
 # Link the `harness` CLI globally on PATH
 npm link
 
-# Install the global skill to ~/.agents/skills/coding-harness and ~/.gemini/config/skills/coding-harness
+# Install the global `scaffolding` skill to ~/.agents/skills/scaffolding and ~/.gemini/config/skills/scaffolding (no symlinks)
 harness install-skill
 ```
 

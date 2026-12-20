@@ -1,0 +1,48 @@
+name: Bug Report
+description: Report a reproducible bug in the `harness` CLI or `scaffolding` skill.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Description
+      description: What happened, and what did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to Reproduce
+      placeholder: |
+        1. Run `harness ...`
+        2. Observe ...
+    validations:
+      required: true
+  - type: dropdown
+    id: os
+    attributes:
+      label: Operating System / Shell
+      options:
+        - Windows (PowerShell)
+        - Windows (CMD)
+        - Windows (Git Bash)
+        - WSL2
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions (Node, Git, harness)
+      placeholder: "Node 22.x, Git 2.48.x, harness 1.0.0"
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Error Logs / Output
+      render: shell
+    validations:
+      required: false

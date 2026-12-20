@@ -1,0 +1,26 @@
+name: Feature Request
+description: Propose a new capability, IDE rule target, or verification guardrail.
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What workflow friction or multi-agent failure mode does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the CLI command, config option, or skill behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives Considered
+      description: Any existing flags, external tools, or workarounds you tried?
+    validations:
+      required: false

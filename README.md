@@ -142,10 +142,10 @@ harness task add T-001 --title "Add rate limiter" --tier T2 --milestone M1 `
   --invariant "Requests above burst limit return 429 deterministically" `
   --criteria "All unit tests pass; diff <= 150 lines"
 
-# 3. Tier 2 creates an isolated worktree & claims atomically
+# 3. Tier 2 auto-picks the next ready task (or pick a specific ID) & works in an isolated worktree
+harness task next --tier T2 --claim --agent cursor --ide cursor --model claude-sonnet-4
 harness worktree add T-001
 cd ..\my-repo-T-001
-harness task claim T-001 --agent cursor --ide cursor --model claude-sonnet-4
 
 # 4. Iterate with fast checks, then pass the single CLI verification gate
 harness check-fast
@@ -173,7 +173,7 @@ harness sync-state --archive M1
 | `harness status [--json]` | Show queue counts, active parallel claims, worktrees, and rule sync status. |
 | `harness sync-rules [--check] [--json]` | Sync `AGENTS.md` (`< 100` lines) to all 5 IDE targets, or verify zero drift. |
 | `harness sync-state [--archive <milestone>] [--json]` | Fold `.harness/events/` and `.harness/history/` into `tasks.json` and `HISTORY.md`. |
-| `harness task <add\|list\|show\|claim\|heartbeat\|unlock\|note\|block\|reap>` | Manage bounded tasks, atomic cross-worktree claims, leases, notes, and blocks. |
+| `harness task <add\|list\|next\|show\|claim\|heartbeat\|unlock\|note\|block\|reap>` | Manage bounded tasks, auto-pick ready tasks by tier (`next --tier <T1\|T2\|T3> --claim`), atomic claims, leases, notes, and blocks. |
 | `harness worktree <add\|list\|remove>` | Manage isolated Git worktrees with `.worktreeinclude`, port slots, and WSL guard. |
 | `harness check-fast` | Run fast inner-loop validation commands from `.harness/config.json`. |
 | `harness check-done` | Run full deterministic validation suite from `.harness/config.json`. |

@@ -16,11 +16,12 @@ import {
   heartbeatClaim,
   listClaims,
   reapStaleClaims,
+  selectNextTask,
   unlockClaim,
   updateClaimStatus,
 } from '../lib/claims.mjs';
 
-const BOOLEAN_FLAGS = new Set(['json', 'direct', 'force', 'no-event']);
+const BOOLEAN_FLAGS = new Set(['json', 'direct', 'force', 'no-event', 'claim']);
 
 export function runTaskCommand(argv, { cwd = process.cwd() } = {}) {
   const [sub, ...rest] = argv;
@@ -38,6 +39,8 @@ export function runTaskCommand(argv, { cwd = process.cwd() } = {}) {
       return cmdAdd(ctx, cfg, positional, flags);
     case 'list':
       return cmdList(ctx, flags);
+    case 'next':
+      return cmdNext(ctx, cfg, flags);
     case 'show':
       return cmdShow(ctx, positional, flags);
     case 'claim':
@@ -150,6 +153,83 @@ function cmdList(ctx, flags) {
       ? ` [CLAIMED by ${t.active_claim.agent}/${t.active_claim.ide} on ${t.active_claim.branch}]`
       : '';
     console.log(`${t.id} | ${t.tier} | ${t.status.padEnd(12)} | ${t.milestone || '-'} | ${t.title}${claimStr}`);
+  }
+  return 0;
+}
+
+function cmdNext(ctx, cfg, flags) {
+  const doc = loadEffectiveTasksDoc(ctx.repoRoot);
+  const tier = flags.tier || 'T2';
+  const ttl = flags.ttl !== undefined ? Number(flags.ttl) : cfg.leaseTtlMinutes;
+  const shouldClaim = Boolean(flags.claim);
+
+  const res = selectNextTask(ctx.gitCommonDir, doc.tasks, {
+    tier,
+    status: flags.status || null,
+    milestone: flags.milestone || null,
+    claim: shouldClaim,
+    agent: flags.agent || process.env.HARNESS_AGENT || 'agent',
+    ide: flags.ide || process.env.HARNESS_IDE || 'cli',
+    model: flags.model || process.env.HARNESS_MODEL || 'unknown',
+    worktree: ctx.repoRoot,
+    branch: ctx.branch,
+    leaseTtlMinutes: ttl,
+  });
+
+  let eventRel = null;
+  if (shouldClaim && res.task && tier !== 'T3' && !flags['no-event'] && res.task.status !== 'in-progress') {
+    const ev = emitTaskEvent(ctx.repoRoot, {
+      type: 'status_change',
+      task_id: res.task.id,
+      status: 'in-progress',
+      agent: res.claim.agent,
+      ide: res.claim.ide,
+      model: res.claim.model,
+    });
+    eventRel = ev.relPath;
+  }
+
+  if (flags.json) {
+    console.log(
+      JSON.stringify(
+        {
+          tier,
+          task: res.task,
+          claim: res.claim,
+          reapedCount: res.reaped.length,
+          skipped: res.skipped,
+          event: eventRel,
+        },
+        null,
+        2,
+      ),
+    );
+    return 0;
+  }
+
+  if (res.reaped.length > 0) {
+    console.log(`Reaped ${res.reaped.length} expired lease(s): ${res.reaped.map((r) => r.task_id).join(', ')}`);
+  }
+
+  if (!res.task) {
+    console.log(`No ready tasks available for tier ${tier}.`);
+    if (res.skipped.length > 0) {
+      console.log(
+        `Skipped: ${res.skipped.map((s) => `${s.task_id} (${s.reason}: ${Array.isArray(s.details) ? s.details.join(',') : s.details})`).join('; ')}`,
+      );
+    }
+    return 0;
+  }
+
+  if (shouldClaim) {
+    const who = tier === 'T3' && res.claim.auditor ? res.claim.auditor : res.claim;
+    console.log(`Picked and claimed ${res.task.id} (${tier}) — ${res.task.title}`);
+    console.log(`Agent: ${who.agent}/${who.ide} (model=${who.model}) | Branch: ${who.branch} | Expires: ${who.expires_at}`);
+    if (eventRel) console.log(`Emitted status event: ${eventRel}`);
+  } else {
+    console.log(`Next ready task for ${tier}: ${res.task.id} — ${res.task.title}`);
+    console.log(`Allowed files: ${(res.task.allowed_files || []).join(', ') || '(none)'}`);
+    console.log(`Run \`harness task next --tier ${tier} --claim\` or \`harness task claim ${res.task.id}\` to claim it.`);
   }
   return 0;
 }
@@ -358,6 +438,7 @@ function printTaskHelp() {
 Subcommands:
   add <id> --title "..." [options]   Add a bounded task (append-only)
   list [--status ...] [--tier ...]   List tasks with live parallel claims
+  next --tier <T1|T2|T3> [--claim]   Pick next ready unclaimed task (optional atomic claim)
   show <id>                          Show full task contract & claim details
   claim <id> [options]               Atomically claim task (blocks duplicates & file overlaps)
   heartbeat <id> [--ttl <min>]       Renew active claim lease

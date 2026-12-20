@@ -17,7 +17,7 @@ import { runAuditCommand } from '../src/commands/audit.mjs';
 import { runHooksCommand } from '../src/commands/hooks.mjs';
 import { runStatusCommand } from '../src/commands/status.mjs';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 
 function printMainHelp() {
   console.log(`harness v${VERSION} — Multi-Agent Coding Harness (Zero-Dependency, Windows-Native)
@@ -31,7 +31,7 @@ Core Workflow Commands:
   sync-state [--archive <milestone>] [--json]       Fold .harness/events & history into tasks.json & HISTORY.md
 
 Parallel Tasks & Worktrees:
-  task <add|list|show|claim|heartbeat|unlock|note|block|reap>
+  task <add|list|next|show|claim|heartbeat|unlock|note|block|reap>
   worktree <add|list|remove>                        Manage isolated worktrees (.worktreeinclude, port slots, WSL guard)
 
 Verification Gate & Cost-Tiered Validation:

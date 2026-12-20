@@ -35,13 +35,16 @@ Standard operating playbook for running multiple coding agents/IDEs in parallel 
        --criteria "Unit tests pass; diff <= 150 lines"
      ```
 
-3. **Isolate & Claim in Tier 2 (fresh session per task):**
+3. **Isolate & Auto-Pick or Claim in Tier 2 (fresh session per task):**
    ```powershell
+   harness task next --tier T2 --claim --agent cursor --ide cursor --model claude-sonnet-4
+   # Or inspect first, then create worktree + claim a specific ID:
    harness worktree add T-001
    cd ..\repo-T-001
    harness task claim T-001 --agent cursor --ide cursor --model claude-sonnet-4
    ```
-   - Atomic claims live in `<git-common-dir>/harness/claims/` (shared across all worktrees, untracked).
+   - `harness task next --tier <T1|T2|T3> --claim` automatically selects the next ready task (unclaimed, dependencies `done`, no overlapping `allowed_files`) and atomically locks it in `<git-common-dir>/harness/claims/` so the user only chooses the tier.
+   - For `T3`, `harness task next --tier T3 --claim` picks the next task in `needs-review` and records an auditor slot without clobbering the builder's file lock.
    - Duplicate claims and overlapping `allowed_files` across parallel agents are automatically blocked.
    - Each worktree gets a deterministic slot + port offset in `.env.worktree` and `.harness.worktree.json`, plus `.worktreeinclude` files (e.g. `.env`).
 

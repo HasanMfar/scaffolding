@@ -1,6 +1,6 @@
 # Tier Session Prompts (Copy-Paste Handoffs)
 
-Always start a **fresh session / thread** for every task and every tier switch to prevent context degradation.
+Always start a **fresh session / thread** for every task and every tier switch to prevent context degradation. Run `harness task next --tier <T1|T2|T3> --claim` so the agent picks the next ready task automatically.
 
 ---
 
@@ -28,8 +28,9 @@ You are operating as Tier 2 (Builder / Implementer) in an isolated Git worktree.
 Read AGENTS.md and run `harness task show <TASK_ID>`.
 
 Steps:
-1. Claim the task first:
-   `harness task claim <TASK_ID> --agent <agent> --ide <ide> --model <model>`
+1. Auto-pick & claim the next ready task (or claim the assigned `<TASK_ID>`):
+   `harness task next --tier T2 --claim --agent <agent> --ide <ide> --model <model>`
+   *(Or `harness task claim <TASK_ID> --agent <agent> --ide <ide> --model <model>`.)*
 2. Write or verify the locked acceptance test(s) first (test-first / invariant-first).
 3. Edit ONLY files listed in `allowed_files`. Never touch `out_of_bounds`, public APIs outside spec, or high-risk paths without explicit sign-off.
 4. Do NOT add unrequested helper files, wrapper classes, or legacy shims. Keep total diff <= 150 lines.

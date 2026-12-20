@@ -4,6 +4,14 @@ All notable changes to **Scaffolding (`harness`)** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-12-20
+
+### Added
+- **`harness task next --tier <T1|T2|T3> [--milestone <M>] [--claim]`** — One-command automatic task picking and atomic claiming so users only decide the tier.
+  - For `T1` / `T2`, skips already-claimed tasks, tasks with unfinished `depends_on`, and tasks whose `allowed_files` overlap any active parallel claim.
+  - For `T3`, selects the next `needs-review` task and records an auditor lease on the existing claim without clobbering the builder's file lock.
+  - Reports clear `skipped` reasons in both human-readable and `--json` output.
+
 ## [1.0.0] - 2026-12-20
 
 ### Added

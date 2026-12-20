@@ -1,6 +1,6 @@
 {
   "name": "scaffolding",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Zero-dependency, Windows-native Multi-Agent Coding Harness CLI, rule sync, parallel worktree/claim store, and anti-slop verification gate.",
   "type": "module",
   "repository": {

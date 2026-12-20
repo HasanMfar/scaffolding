@@ -176,37 +176,208 @@ export function acquireClaim(
     }
 
     // 3. Atomic exclusive write (O_CREAT | O_EXCL)
-    const claimedAt = formatUtcTimestamp(now);
-    const expiresAt = formatUtcTimestamp(new Date(now.getTime() + leaseTtlMinutes * 60 * 1000));
-    const existingAttempts = getAttemptState(gitCommonDir, taskId);
-
-    const record = {
-      task_id: taskId,
+    const record = buildClaimRecord(gitCommonDir, {
+      taskId,
       agent,
       ide,
       model,
       tier,
-      worktree: toPosixPath(worktree || process.cwd()),
-      branch: branch || 'unknown',
+      worktree,
+      branch,
       pid,
-      allowed_files: normAllowed,
-      claimed_at: claimedAt,
-      heartbeat_at: claimedAt,
-      expires_at: expiresAt,
-      lease_ttl_minutes: leaseTtlMinutes,
-      attempts: existingAttempts.attempts || 0,
-      last_error_log: existingAttempts.last_error_log || null,
-      status: 'active',
-    };
+      allowedFiles: normAllowed,
+      leaseTtlMinutes,
+      now,
+    });
 
-    const fd = fs.openSync(claimPath, 'wx');
-    try {
-      fs.writeSync(fd, JSON.stringify(record, null, 2) + '\n', 0, 'utf8');
-    } finally {
-      fs.closeSync(fd);
+    writeNewClaimExclusive(claimPath, record);
+    return { claim: record, reaped };
+  });
+}
+
+function buildClaimRecord(
+  gitCommonDir,
+  { taskId, agent, ide, model, tier, worktree, branch, pid, allowedFiles, leaseTtlMinutes, now },
+) {
+  const claimedAt = formatUtcTimestamp(now);
+  const expiresAt = formatUtcTimestamp(new Date(now.getTime() + leaseTtlMinutes * 60 * 1000));
+  const existingAttempts = getAttemptState(gitCommonDir, taskId);
+  return {
+    task_id: taskId,
+    agent,
+    ide,
+    model,
+    tier,
+    worktree: toPosixPath(worktree || process.cwd()),
+    branch: branch || 'unknown',
+    pid,
+    allowed_files: allowedFiles,
+    claimed_at: claimedAt,
+    heartbeat_at: claimedAt,
+    expires_at: expiresAt,
+    lease_ttl_minutes: leaseTtlMinutes,
+    attempts: existingAttempts.attempts || 0,
+    last_error_log: existingAttempts.last_error_log || null,
+    status: 'active',
+  };
+}
+
+function writeNewClaimExclusive(claimPath, record) {
+  const fd = fs.openSync(claimPath, 'wx');
+  try {
+    fs.writeSync(fd, JSON.stringify(record, null, 2) + '\n', 0, 'utf8');
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+export function selectNextTask(
+  gitCommonDir,
+  tasks,
+  {
+    tier = 'T2',
+    status = null,
+    milestone = null,
+    claim = false,
+    agent = 'unknown',
+    ide = 'cli',
+    model = 'unknown',
+    worktree = null,
+    branch = null,
+    pid = process.pid,
+    leaseTtlMinutes = 60,
+    now = new Date(),
+  } = {},
+) {
+  const validTiers = new Set(['T1', 'T2', 'T3']);
+  if (!validTiers.has(tier)) {
+    throw new Error(`Invalid tier "${tier}". Expected one of: T1, T2, T3.`);
+  }
+  if (claim && (!Number.isFinite(leaseTtlMinutes) || leaseTtlMinutes <= 0)) {
+    throw new Error(`Invalid lease TTL "${leaseTtlMinutes}". Expected a positive number of minutes.`);
+  }
+
+  const targetStatus = status || (tier === 'T3' ? 'needs-review' : 'todo');
+  const taskMap = new Map(tasks.map((t) => [t.id, t]));
+
+  return withClaimsLock(gitCommonDir, () => {
+    const reaped = reapStaleClaimsUnlocked(gitCommonDir, { now });
+    const activeClaims = listClaims(gitCommonDir, { includeExpired: false, now });
+    const activeClaimMap = new Map(activeClaims.map((c) => [c.task_id, c]));
+    const skipped = [];
+
+    for (const task of tasks) {
+      if (milestone && task.milestone !== milestone) continue;
+      if (task.status !== targetStatus) continue;
+      if (tier !== 'T3' && task.tier !== tier) continue;
+
+      if (tier !== 'T3') {
+        const unmetDeps = (task.depends_on || []).filter((depId) => {
+          const dep = taskMap.get(depId);
+          return !dep || dep.status !== 'done';
+        });
+        if (unmetDeps.length > 0) {
+          skipped.push({ task_id: task.id, reason: 'unmet_dependencies', details: unmetDeps });
+          continue;
+        }
+      }
+
+      const existing = activeClaimMap.get(task.id);
+      if (tier === 'T3') {
+        if (existing) {
+          const auditorExpired =
+            existing.auditor && existing.auditor.expires_at
+              ? Date.parse(existing.auditor.expires_at) <= now.getTime()
+              : true;
+          if (existing.tier === 'T3' || (existing.auditor && !auditorExpired)) {
+            skipped.push({
+              task_id: task.id,
+              reason: 'already_claimed',
+              details: existing.auditor ? existing.auditor.agent : existing.agent,
+            });
+            continue;
+          }
+        }
+        if (!claim) {
+          return { task, claim: existing || null, reaped, skipped };
+        }
+        const claimedAt = formatUtcTimestamp(now);
+        const expiresAt = formatUtcTimestamp(new Date(now.getTime() + leaseTtlMinutes * 60 * 1000));
+        const claimPath = getClaimPath(gitCommonDir, task.id);
+        if (existing) {
+          const updated = {
+            ...existing,
+            auditor: {
+              agent,
+              ide,
+              model,
+              worktree: toPosixPath(worktree || process.cwd()),
+              branch: branch || 'unknown',
+              pid,
+              claimed_at: claimedAt,
+              expires_at: expiresAt,
+            },
+          };
+          atomicWriteFile(claimPath, JSON.stringify(updated, null, 2) + '\n');
+          return { task, claim: updated, reaped, skipped };
+        }
+        const record = buildClaimRecord(gitCommonDir, {
+          taskId: task.id,
+          agent,
+          ide,
+          model,
+          tier: 'T3',
+          worktree,
+          branch,
+          pid,
+          allowedFiles: [],
+          leaseTtlMinutes,
+          now,
+        });
+        writeNewClaimExclusive(claimPath, record);
+        return { task, claim: record, reaped, skipped };
+      }
+
+      if (existing) {
+        skipped.push({ task_id: task.id, reason: 'already_claimed', details: existing.agent });
+        continue;
+      }
+
+      const normAllowed = (task.allowed_files || []).map(toPosixPath).filter(Boolean);
+      const conflict = activeClaims.find(
+        (other) => other.task_id !== task.id && findFileOverlaps(normAllowed, other.allowed_files || []).length > 0,
+      );
+      if (conflict) {
+        skipped.push({
+          task_id: task.id,
+          reason: 'file_overlap',
+          details: conflict.task_id,
+        });
+        continue;
+      }
+
+      if (!claim) {
+        return { task, claim: null, reaped, skipped };
+      }
+
+      const record = buildClaimRecord(gitCommonDir, {
+        taskId: task.id,
+        agent,
+        ide,
+        model,
+        tier,
+        worktree,
+        branch,
+        pid,
+        allowedFiles: normAllowed,
+        leaseTtlMinutes,
+        now,
+      });
+      writeNewClaimExclusive(getClaimPath(gitCommonDir, task.id), record);
+      return { task, claim: record, reaped, skipped };
     }
 
-    return { claim: record, reaped };
+    return { task: null, claim: null, reaped, skipped };
   });
 }
 

@@ -1,0 +1,5 @@
+# Files/directories copied from the main worktree into each new worktree by `harness worktree add`.
+# Missing files are skipped gracefully. Never commit real secrets to Git!
+.env
+.env.local
+.vscode/settings.json

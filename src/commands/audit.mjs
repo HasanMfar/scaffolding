@@ -1,0 +1,146 @@
+import { formatUtcTimestamp, matchesAnyGlob, parseArgs } from '../lib/fs-utils.mjs';
+import { getRepoContext, inspectChanges, resolveCompareBase } from '../lib/git.mjs';
+import { loadConfig } from '../lib/config.mjs';
+import {
+  emitHistoryFragment,
+  emitTaskEvent,
+  findTask,
+  loadEffectiveTasksDoc,
+} from '../lib/tasks.mjs';
+import { getClaim, unlockClaim } from '../lib/claims.mjs';
+import { getModelFamily } from '../lib/verify.mjs';
+
+const BOOLEAN_FLAGS = new Set(['json', 'force', 'keep-claim']);
+
+export function runAuditCommand(argv, { cwd = process.cwd() } = {}) {
+  const { positional, flags } = parseArgs(argv, { booleanFlags: BOOLEAN_FLAGS });
+  const taskId = positional[0];
+  const verdict = String(flags.verdict || '').toLowerCase();
+  const auditorModel = flags.model || flags['auditor-model'] || 'unknown';
+  const notes = flags.notes || '';
+  const gotchas = flags.gotchas || 'None noted.';
+
+  if (!taskId || (verdict !== 'pass' && verdict !== 'fail')) {
+    throw new Error(
+      'Usage: harness audit <task-id> --verdict pass|fail --model <auditor-model> [--notes "..."] [--gotchas "..."] [--escalate T1|T2]',
+    );
+  }
+
+  const ctx = getRepoContext(cwd);
+  const cfg = loadConfig(ctx.repoRoot);
+  const doc = loadEffectiveTasksDoc(ctx.repoRoot);
+  const task = findTask(doc, taskId);
+  if (!task) throw new Error(`Task "${taskId}" not found.`);
+
+  if (verdict === 'pass' && task.status !== 'needs-review' && !flags.force) {
+    throw new Error(
+      `Task "${taskId}" has status "${task.status}", not "needs-review". ` +
+        `Run \`harness verify ${taskId}\` first so all deterministic checks pass before Tier 3 approval.`,
+    );
+  }
+
+  const claim = getClaim(ctx.gitCommonDir, taskId);
+  const builderModel = (claim && claim.model) || 'unknown';
+  const builderFamily = getModelFamily(builderModel);
+  const auditorFamily = getModelFamily(auditorModel);
+  const warnings = [];
+
+  if (builderFamily !== 'unknown' && auditorFamily !== 'unknown' && builderFamily === auditorFamily) {
+    warnings.push(
+      `Cross-model-family advisory: builder (${builderModel}) and Tier 3 auditor (${auditorModel}) are both in family "${auditorFamily}". ` +
+        `Using a different model family for Tier 3 auditing is recommended.`,
+    );
+  }
+
+  if (verdict === 'pass') {
+    const compareBase = resolveCompareBase(ctx.repoRoot, { baseBranch: cfg.baseBranch });
+    const artifactGlobs = cfg.harnessArtifactGlobs || [];
+    const changes = inspectChanges(ctx.repoRoot, {
+      compareBase,
+      ignorePatterns: [(p) => matchesAnyGlob(p, artifactGlobs)],
+    });
+
+    const eventRes = emitTaskEvent(ctx.repoRoot, {
+      type: 'status_change',
+      task_id: taskId,
+      status: 'done',
+      auditor_model: auditorModel,
+      audit_notes: notes || 'Passed Tier 3 skeptical audit.',
+      audited_at: formatUtcTimestamp(),
+    });
+
+    const historyRes = emitHistoryFragment(ctx.repoRoot, {
+      taskId,
+      title: task.title,
+      commit: ctx.headCommit || 'uncommitted',
+      agent: claim ? claim.agent : 'unknown',
+      ide: claim ? claim.ide : 'unknown',
+      model: builderModel,
+      tier: claim ? claim.tier : task.tier,
+      auditorModel,
+      milestone: task.milestone || 'unassigned',
+      filesChanged: changes.allChanged,
+      verification: `harness verify + Tier 3 audit PASS (${auditorModel})`,
+      gotchas,
+    });
+
+    if (!flags['keep-claim'] && claim) {
+      unlockClaim(ctx.gitCommonDir, taskId, { force: true });
+    }
+
+    const result = {
+      ok: true,
+      taskId,
+      verdict: 'pass',
+      status: 'done',
+      event: eventRes.relPath,
+      historyFragment: historyRes.relPath,
+      warnings,
+    };
+
+    if (flags.json) {
+      console.log(JSON.stringify(result, null, 2));
+    } else {
+      for (const w of warnings) console.warn(`WARN: ${w}`);
+      console.log(`Tier 3 audit PASSED for ${taskId} (auditor=${auditorModel}).`);
+      console.log(`Status event: ${eventRes.relPath}`);
+      console.log(`History fragment: ${historyRes.relPath}`);
+      console.log(`Next: commit your branch atomically, merge to ${cfg.baseBranch}, and run \`harness sync-state\`.`);
+    }
+    return 0;
+  }
+
+  // verdict === 'fail'
+  const escalateTo = flags.escalate || 'T2';
+  const nextStatus = escalateTo === 'T1' ? 'blocked' : 'todo';
+  const eventRes = emitTaskEvent(ctx.repoRoot, {
+    type: 'status_change',
+    task_id: taskId,
+    status: nextStatus,
+    escalate_to: escalateTo,
+    blocked_reason: nextStatus === 'blocked' ? notes || 'Tier 3 audit failed; escalated to T1.' : undefined,
+    auditor_model: auditorModel,
+    audit_notes: notes || 'Failed Tier 3 skeptical audit.',
+    audited_at: formatUtcTimestamp(),
+  });
+
+  const result = {
+    ok: false,
+    taskId,
+    verdict: 'fail',
+    status: nextStatus,
+    escalateTo,
+    event: eventRes.relPath,
+    warnings,
+  };
+
+  if (flags.json) {
+    console.log(JSON.stringify(result, null, 2));
+  } else {
+    for (const w of warnings) console.warn(`WARN: ${w}`);
+    console.log(`Tier 3 audit FAILED for ${taskId} -> status="${nextStatus}", escalate_to="${escalateTo}".`);
+    console.log(`Event: ${eventRes.relPath}`);
+    if (notes) console.log(`Findings: ${notes}`);
+  }
+  return 1;
+}

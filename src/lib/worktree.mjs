@@ -1,0 +1,311 @@
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  atomicWriteFile,
+  copyRecursive,
+  ensureDir,
+  formatUtcTimestamp,
+  normalizeNewlines,
+  readJson,
+  toPosixPath,
+  writeJson,
+} from './fs-utils.mjs';
+import {
+  checkWindowsWslGuard,
+  getRepoContext,
+  listWorktrees,
+  refExists,
+  runGit,
+} from './git.mjs';
+import { loadConfig } from './config.mjs';
+import { listClaims } from './claims.mjs';
+
+export function getWorktreeRegistryPath(gitCommonDir) {
+  return path.join(gitCommonDir, 'harness', 'worktrees.json');
+}
+
+function loadRegistry(gitCommonDir) {
+  return readJson(getWorktreeRegistryPath(gitCommonDir), { version: 1, slots: {} });
+}
+
+function saveRegistry(gitCommonDir, reg) {
+  const regPath = getWorktreeRegistryPath(gitCommonDir);
+  ensureDir(path.dirname(regPath));
+  writeJson(regPath, reg);
+}
+
+function normalizeWorktreeKey(p) {
+  const resolved = path.resolve(p);
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+}
+
+export function allocateSlot(gitCommonDir, worktreePath, { existingWorktrees, basePort = 3000, portStep = 100, branch = null, taskId = null } = {}) {
+  const reg = loadRegistry(gitCommonDir);
+  const liveKeys = new Set((existingWorktrees || []).map((w) => normalizeWorktreeKey(w.path)));
+  const newKey = normalizeWorktreeKey(worktreePath);
+  liveKeys.add(newKey);
+
+  // Prune dead worktree entries
+  for (const key of Object.keys(reg.slots)) {
+    if (!liveKeys.has(key)) {
+      delete reg.slots[key];
+    }
+  }
+
+  if (reg.slots[newKey]) {
+    return reg.slots[newKey];
+  }
+
+  const usedSlots = new Set(Object.values(reg.slots).map((s) => s.slot));
+  let slot = 1;
+  while (usedSlots.has(slot)) {
+    slot += 1;
+  }
+
+  const port = basePort + slot * portStep;
+  const entry = {
+    path: toPosixPath(path.resolve(worktreePath)),
+    slot,
+    port,
+    api_port: port + 10,
+    db_port: 5432 + slot,
+    branch,
+    task_id: taskId,
+    created_at: formatUtcTimestamp(),
+  };
+
+  reg.slots[newKey] = entry;
+  saveRegistry(gitCommonDir, reg);
+  return entry;
+}
+
+export function releaseSlot(gitCommonDir, worktreePath) {
+  const reg = loadRegistry(gitCommonDir);
+  const key = normalizeWorktreeKey(worktreePath);
+  if (reg.slots[key]) {
+    delete reg.slots[key];
+    saveRegistry(gitCommonDir, reg);
+  }
+}
+
+export function copyWorktreeIncludes(mainWorktree, targetWorktree) {
+  const includeFile = path.join(mainWorktree, '.worktreeinclude');
+  const copied = [];
+  const skipped = [];
+
+  if (!fs.existsSync(includeFile)) {
+    return { copied, skipped };
+  }
+
+  const lines = normalizeNewlines(fs.readFileSync(includeFile, 'utf8'))
+    .split('\n')
+    .map((l) => l.trim())
+    .filter((l) => l && !l.startsWith('#'));
+
+  const resolvedMain = path.resolve(mainWorktree);
+  const resolvedTarget = path.resolve(targetWorktree);
+
+  for (const relEntry of lines) {
+    const cleanRel = toPosixPath(relEntry);
+    if (!cleanRel || cleanRel.startsWith('/') || cleanRel.split('/').includes('..')) {
+      skipped.push({ entry: relEntry, reason: 'unsafe relative path' });
+      continue;
+    }
+
+    const src = path.resolve(resolvedMain, cleanRel);
+    const dst = path.resolve(resolvedTarget, cleanRel);
+
+    if (!src.startsWith(resolvedMain + path.sep) && src !== resolvedMain) {
+      skipped.push({ entry: relEntry, reason: 'path traversal blocked' });
+      continue;
+    }
+
+    if (!fs.existsSync(src)) {
+      skipped.push({ entry: relEntry, reason: 'not present in main worktree' });
+      continue;
+    }
+
+    copyRecursive(src, dst);
+    copied.push(cleanRel);
+  }
+
+  return { copied, skipped };
+}
+
+export function addWorktree(
+  cwd,
+  {
+    name,
+    branch = null,
+    baseRef = null,
+    targetDir = null,
+    taskId = null,
+    allowCrossFs = false,
+  },
+) {
+  if (!name) {
+    throw new Error('Worktree name or task ID is required: `harness worktree add <name-or-task-id>`.');
+  }
+
+  const ctx = getRepoContext(cwd);
+  const cfg = loadConfig(ctx.repoRoot);
+
+  if (!allowCrossFs) {
+    const repoGuard = checkWindowsWslGuard(ctx.repoRoot);
+    if (!repoGuard.ok) throw new Error(repoGuard.reason);
+  }
+
+  const safeName = String(name).replace(/[^a-zA-Z0-9._-]/g, '-');
+  const repoParent = path.dirname(ctx.mainWorktree);
+  const repoBaseName = path.basename(ctx.mainWorktree);
+  const resolvedTarget = targetDir
+    ? path.resolve(cwd, targetDir)
+    : path.join(repoParent, `${repoBaseName}-${safeName}`);
+
+  if (!allowCrossFs) {
+    const targetGuard = checkWindowsWslGuard(resolvedTarget);
+    if (!targetGuard.ok) throw new Error(targetGuard.reason);
+  }
+
+  const branchName = branch || `agent/${safeName}`;
+  const branchAlreadyExists = refExists(ctx.repoRoot, `refs/heads/${branchName}`);
+  const startPoint = baseRef || (refExists(ctx.repoRoot, cfg.baseBranch) ? cfg.baseBranch : 'HEAD');
+
+  const gitArgs = branchAlreadyExists
+    ? ['worktree', 'add', resolvedTarget, branchName]
+    : ['worktree', 'add', '-b', branchName, resolvedTarget, startPoint];
+
+  runGit(gitArgs, { cwd: ctx.repoRoot });
+
+  // Ensure Windows-safe core.symlinks = false in this repo
+  runGit(['config', 'core.symlinks', 'false'], { cwd: resolvedTarget, allowFailure: true });
+
+  const existingWorktrees = listWorktrees(ctx.repoRoot);
+  const slotInfo = allocateSlot(ctx.gitCommonDir, resolvedTarget, {
+    existingWorktrees,
+    basePort: cfg.worktreePortBase,
+    portStep: cfg.worktreePortStep,
+    branch: branchName,
+    taskId: taskId || name,
+  });
+
+  // Copy .worktreeinclude entries (.env, etc.)
+  const includeResult = copyWorktreeIncludes(ctx.mainWorktree, resolvedTarget);
+  slotInfo.copied_includes = includeResult.copied;
+
+  // Write local worktree metadata & deterministic port env file (gitignored)
+  writeJson(path.join(resolvedTarget, '.harness.worktree.json'), slotInfo);
+  const envWorktreeLines = [
+    '# Generated by `harness worktree add` (deterministic per-worktree port offsets)',
+    `HARNESS_WORKTREE_SLOT=${slotInfo.slot}`,
+    `HARNESS_WORKTREE_BRANCH=${branchName}`,
+    `HARNESS_TASK_ID=${slotInfo.task_id || ''}`,
+    `PORT=${slotInfo.port}`,
+    `API_PORT=${slotInfo.api_port}`,
+    `DB_PORT=${slotInfo.db_port}`,
+    '',
+  ];
+  atomicWriteFile(path.join(resolvedTarget, '.env.worktree'), envWorktreeLines.join('\n'));
+
+  return {
+    worktreePath: resolvedTarget,
+    branch: branchName,
+    slot: slotInfo,
+    includes: includeResult,
+  };
+}
+
+export function listWorktreesWithMeta(cwd) {
+  const ctx = getRepoContext(cwd);
+  const cfg = loadConfig(ctx.repoRoot);
+  const worktrees = listWorktrees(ctx.repoRoot);
+  const reg = loadRegistry(ctx.gitCommonDir);
+  const claims = listClaims(ctx.gitCommonDir);
+
+  return worktrees.map((wt, index) => {
+    const key = normalizeWorktreeKey(wt.path);
+    const slotInfo =
+      reg.slots[key] ||
+      (index === 0
+        ? { slot: 0, port: cfg.worktreePortBase, api_port: cfg.worktreePortBase + 10, db_port: 5432 }
+        : { slot: null, port: null, api_port: null, db_port: null });
+
+    const wtClaims = claims.filter((c) => normalizeWorktreeKey(c.worktree) === key);
+
+    return {
+      path: wt.path,
+      branch: wt.branch || (wt.detached ? '(detached)' : '(bare)'),
+      head: wt.head ? wt.head.slice(0, 7) : null,
+      isMain: index === 0,
+      slot: slotInfo.slot,
+      port: slotInfo.port,
+      activeClaims: wtClaims.map((c) => `${c.task_id} (${c.agent}/${c.ide})`),
+    };
+  });
+}
+
+export function removeWorktree(cwd, nameOrPath, { force = false } = {}) {
+  if (!nameOrPath) {
+    throw new Error('Worktree name or path is required: `harness worktree remove <name-or-path>`.');
+  }
+  const ctx = getRepoContext(cwd);
+  const worktrees = listWorktrees(ctx.repoRoot);
+
+  // Resolve target by exact path, basename match, or branch match
+  const candidateResolved = path.resolve(cwd, nameOrPath);
+  const match = worktrees.find((wt, idx) => {
+    if (idx === 0) return false; // Never remove main worktree
+    const wtKey = normalizeWorktreeKey(wt.path);
+    if (wtKey === normalizeWorktreeKey(candidateResolved)) return true;
+    if (path.basename(wt.path).toLowerCase() === String(nameOrPath).toLowerCase()) return true;
+    if (path.basename(wt.path).toLowerCase().endsWith(`-${String(nameOrPath).toLowerCase()}`)) return true;
+    if (wt.branch && wt.branch.toLowerCase() === String(nameOrPath).toLowerCase()) return true;
+    return false;
+  });
+
+  if (!match) {
+    throw new Error(`Could not find linked worktree matching "${nameOrPath}". Run \`harness worktree list\`.`);
+  }
+
+  // Check active claims in that worktree
+  const claims = listClaims(ctx.gitCommonDir);
+  const wtKey = normalizeWorktreeKey(match.path);
+  const blockingClaims = claims.filter((c) => normalizeWorktreeKey(c.worktree) === wtKey);
+  if (blockingClaims.length > 0 && !force) {
+    throw new Error(
+      `Refusing to remove worktree "${match.path}": active claim(s) exist (${blockingClaims
+        .map((c) => c.task_id)
+        .join(', ')}). Unlock claims first or pass --force.`,
+    );
+  }
+
+  let useForce = Boolean(force);
+  if (!useForce) {
+    // Allow clean removal if the ONLY untracked files are copied .worktreeinclude entries
+    const statusRes = runGit(['status', '--porcelain', '--untracked-files=all'], { cwd: match.path, allowFailure: true });
+    if (statusRes.ok && statusRes.stdout.trim()) {
+      const meta = readJson(path.join(match.path, '.harness.worktree.json'), {});
+      const copiedIncludes = (meta && Array.isArray(meta.copied_includes) ? meta.copied_includes : []).map(toPosixPath);
+      const dirtyLines = statusRes.stdout
+        .split('\n')
+        .map((l) => l.trimEnd())
+        .filter(Boolean);
+      const allAreCopiedIncludes =
+        dirtyLines.length > 0 &&
+        dirtyLines.every((line) => {
+          if (!line.startsWith('?? ')) return false;
+          const fileRel = toPosixPath(line.slice(3).replace(/^"|"$/g, ''));
+          return copiedIncludes.some((inc) => fileRel === inc || fileRel.startsWith(inc + '/'));
+        });
+      if (allAreCopiedIncludes) {
+        useForce = true;
+      }
+    }
+  }
+
+  const args = useForce ? ['worktree', 'remove', '--force', match.path] : ['worktree', 'remove', match.path];
+  runGit(args, { cwd: ctx.repoRoot });
+  releaseSlot(ctx.gitCommonDir, match.path);
+
+  return { removedPath: match.path, branch: match.branch };
+}

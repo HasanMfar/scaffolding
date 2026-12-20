@@ -1,0 +1,93 @@
+---
+name: coding-harness
+description: Use when setting up or running a Multi-Agent Coding Harness across T1/T2/T3 capability tiers, parallel Git worktrees, multiple IDEs/agents (Claude Code, Cursor, Windsurf, Copilot, Antigravity/Gemini, CLI), anti-slop verification gates, or cross-model skeptical auditing.
+---
+
+# Multi-Agent Coding Harness
+
+Standard operating playbook for running multiple coding agents/IDEs in parallel or across separate sessions using the `harness` CLI without merge conflicts, context rot, or AI slop.
+
+## 1. Capability Tiers & Authority
+
+| Tier | Role | Model Class | Authority & Hard Limits |
+| :--- | :--- | :--- | :--- |
+| **T1** | Architect & Planner | Frontier Reasoning | Writes `PLAN.md` specs, contracts, invariants, locked acceptance tests, ADRs (`DECISIONS.md`), and bounded tasks (`harness task add`). Approves high-risk paths. Resolves escalations. **No bulk edits without a written plan.** |
+| **T2** | Builder / Implementer | Fast IDE / CLI Agent | Claims ONE task at a time (`harness task claim`), edits ONLY `allowed_files`, writes unit tests, runs `harness check-fast` and `harness verify <task-id>`. **Forbidden:** touching `out_of_bounds`, unapproved API/schema changes, high-risk paths without T1/human sign-off, or direct edits to `tasks.json`/`HISTORY.md` on feature branches. Pause & log ambiguity with `harness task note`. |
+| **T3** | Skeptical Verifier & Janitor | Fresh Session, Different Model Family + Deterministic Scripts | Runs zero-token `harness verify <task-id>` first, then audits the raw `git diff` and test logs in `.harness/packets/<task-id>.md` against invariants & acceptance criteria. Issues `harness audit <task-id> --verdict pass\|fail`. **Never trust builder self-summaries; never invent features.** |
+
+## 2. Standard Execution Loop
+
+1. **Initialize a repository (once):**
+   ```powershell
+   harness init
+   ```
+   Creates lean `AGENTS.md` (<100 lines), `PLAN.md` (with 10–15 line Current State header), `tasks.json`, `HISTORY.md`, `DECISIONS.md`, `docs/`, `.worktreeinclude`, `.githooks/pre-commit`, and Windows-safe synced IDE rules (`CLAUDE.md`, `.cursor/rules/harness.mdc`, `.windsurfrules`, `.github/copilot-instructions.md`, `GEMINI.md` — no symlinks).
+
+2. **Plan & Bound Tasks in Tier 1 (fresh session):**
+   - Document interface contracts, invariants, and acceptance tests in `PLAN.md`.
+   - Append bounded tasks (never delete or reorder `tasks.json`):
+     ```powershell
+     harness task add T-001 --title "Add rate limiter" --tier T2 --milestone M1 `
+       --files "src/rate-limit.mjs,test/rate-limit.test.mjs" `
+       --out-of-bounds "src/auth/**,db/migrations/**" `
+       --tests "test/rate-limit.test.mjs" `
+       --invariant "Burst requests over limit return 429 deterministically" `
+       --criteria "Unit tests pass; diff <= 150 lines"
+     ```
+
+3. **Isolate & Claim in Tier 2 (fresh session per task):**
+   ```powershell
+   harness worktree add T-001
+   cd ..\repo-T-001
+   harness task claim T-001 --agent cursor --ide cursor --model claude-sonnet-4
+   ```
+   - Atomic claims live in `<git-common-dir>/harness/claims/` (shared across all worktrees, untracked).
+   - Duplicate claims and overlapping `allowed_files` across parallel agents are automatically blocked.
+   - Each worktree gets a deterministic slot + port offset in `.env.worktree` and `.harness.worktree.json`, plus `.worktreeinclude` files (e.g. `.env`).
+
+4. **Implement & Pass the Single CLI Verification Gate:**
+   - Lock/write acceptance tests first (test-first / invariant-first).
+   - Run `harness check-fast` during inner loop.
+   - Run the single gate before review:
+     ```powershell
+     harness verify T-001
+     ```
+   - `harness verify` enforces:
+     - `AGENTS.md` < 100 lines & IDE rule sync
+     - `tasks.json` append/status-flip-only & conflict-free branch state
+     - `allowed_files`, `out_of_bounds`, and anti-bloat (no unlisted helper/wrapper files)
+     - Diff budget (default <= 150 lines)
+     - High-risk path gating (`auth`, `migrations`, `crypto`, `*prod*`, keys, workflows -> requires T1 or `--approved-by human:<name>`)
+     - Secret scanner & locked acceptance tests (blocks `.skip`)
+     - Deterministic `check-done` suite
+     - **2–3 Retry Circuit Breaker:** after `maxRetries` failed runs, auto-stashes/reverts changes, saves raw logs to `.harness/logs/`, marks task `blocked`, and escalates to T1.
+   - When green, emits a conflict-free `needs-review` event and writes `.harness/packets/T-001.md`.
+
+5. **Skeptical Tier 3 Audit (fresh session, different model family):**
+   - Feed `.harness/packets/T-001.md` to a fresh session using a different model family than the builder.
+   - Record verdict:
+     ```powershell
+     harness audit T-001 --verdict pass --model gemini-2.5-pro --notes "Verified raw diff and tests" --gotchas "None"
+     ```
+   - On failure, return to T2 or escalate to T1 (`--verdict fail --escalate T1`).
+
+6. **Commit Atomically, Merge & Fold State:**
+   - Commit the task branch atomically (includes `.harness/events/` & `.harness/history/` fragments — zero merge conflicts across parallel branches).
+   - After merging branches into `main`, fold fragments into `tasks.json` & `HISTORY.md`:
+     ```powershell
+     harness sync-state
+     ```
+   - When a milestone finishes, archive its history to keep active context lean:
+     ```powershell
+     harness sync-state --archive M1
+     ```
+
+7. **Promote Recurring Mistakes into Repo Skills:**
+   ```powershell
+   harness promote-skill no-raw-sql --mistake "Agents concatenated SQL strings" --rule "Always use parameterized queries"
+   ```
+   Creates `.agents/skills/<slug>/SKILL.md` inside the repository.
+
+## References
+- See [references/tier-prompts.md](references/tier-prompts.md) for copy-paste Tier 1, Tier 2, and Tier 3 session prompts.
+- See [references/multi-ide-parallel.md](references/multi-ide-parallel.md) for running Claude Code, Cursor, Windsurf, Copilot, and Antigravity/Gemini concurrently on Windows and POSIX.

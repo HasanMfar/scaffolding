@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "baseBranch": "main",
+  "maxAgentsLines": 99,
+  "diffBudgetLines": 150,
+  "maxRetries": 3,
+  "leaseTtlMinutes": 60,
+  "worktreePortBase": 3000,
+  "worktreePortStep": 100,
+  "allowDirectStateEditsOnFeatureBranch": false,
+  "highRiskPaths": [
+    "**/auth/**",
+    "**/migrations/**",
+    "**/crypto/**",
+    "**/*prod*",
+    "**/*.pem",
+    "**/*.key",
+    ".env",
+    ".env.*",
+    ".github/workflows/**"
+  ],
+  "ruleTargets": [
+    "CLAUDE.md",
+    ".cursor/rules/harness.mdc",
+    ".windsurfrules",
+    ".github/copilot-instructions.md",
+    "GEMINI.md"
+  ],
+  "commands": {
+    "checkFast": [
+      "npm run check-fast"
+    ],
+    "checkDone": [
+      "npm run check-done"
+    ]
+  },
+  "harnessArtifactGlobs": [
+    ".harness/events/**",
+    ".harness/history/**",
+    ".harness/packets/**",
+    ".harness/logs/**",
+    ".harness.worktree.json",
+    ".env.worktree"
+  ]
+}

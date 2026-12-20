@@ -1,0 +1,10 @@
+node_modules/
+.env
+.env.local
+.env.worktree
+.harness.worktree.json
+.harness/logs/
+.harness/packets/
+*.log
+.DS_Store
+Thumbs.db

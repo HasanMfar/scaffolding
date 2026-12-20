@@ -1,0 +1,32 @@
+{
+  "name": "coding-harness",
+  "version": "1.0.0",
+  "description": "Zero-dependency, Windows-native Multi-Agent Coding Harness CLI, rule sync, parallel worktree/claim store, and anti-slop verification gate.",
+  "type": "module",
+  "bin": {
+    "harness": "./bin/harness.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "skills/",
+    "README.md"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check-fast": "node ./bin/harness.mjs sync-rules --check && node --test test/init-and-rules.test.mjs",
+    "check-done": "node ./bin/harness.mjs sync-rules --check && node --test test/*.test.mjs"
+  },
+  "keywords": [
+    "ai-agents",
+    "coding-harness",
+    "multi-agent",
+    "worktrees",
+    "verification",
+    "anti-slop"
+  ],
+  "license": "MIT"
+}

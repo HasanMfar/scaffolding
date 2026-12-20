@@ -1,0 +1,361 @@
+import { asList, formatUtcTimestamp, parseArgs, writeJson } from '../lib/fs-utils.mjs';
+import { getRepoContext } from '../lib/git.mjs';
+import { loadConfig } from '../lib/config.mjs';
+import {
+  createTaskRecord,
+  emitTaskEvent,
+  findTask,
+  getTasksPath,
+  loadEffectiveTasksDoc,
+  loadTasksDoc,
+  validateAppendOnlyTransition,
+} from '../lib/tasks.mjs';
+import {
+  acquireClaim,
+  getClaim,
+  heartbeatClaim,
+  listClaims,
+  reapStaleClaims,
+  unlockClaim,
+} from '../lib/claims.mjs';
+
+const BOOLEAN_FLAGS = new Set(['json', 'direct', 'force', 'no-event']);
+
+export function runTaskCommand(argv, { cwd = process.cwd() } = {}) {
+  const [sub, ...rest] = argv;
+  if (!sub || sub === '--help' || sub === '-h') {
+    printTaskHelp();
+    return 0;
+  }
+
+  const { positional, flags } = parseArgs(rest, { booleanFlags: BOOLEAN_FLAGS });
+  const ctx = getRepoContext(cwd);
+  const cfg = loadConfig(ctx.repoRoot);
+
+  switch (sub) {
+    case 'add':
+      return cmdAdd(ctx, cfg, positional, flags);
+    case 'list':
+      return cmdList(ctx, flags);
+    case 'show':
+      return cmdShow(ctx, positional, flags);
+    case 'claim':
+      return cmdClaim(ctx, cfg, positional, flags);
+    case 'heartbeat':
+      return cmdHeartbeat(ctx, positional, flags);
+    case 'unlock':
+      return cmdUnlock(ctx, positional, flags);
+    case 'note':
+      return cmdNote(ctx, positional, flags);
+    case 'block':
+      return cmdBlock(ctx, positional, flags);
+    case 'reap':
+      return cmdReap(ctx, flags);
+    default:
+      throw new Error(`Unknown task subcommand "${sub}". Run \`harness task --help\`.`);
+  }
+}
+
+function cmdAdd(ctx, cfg, positional, flags) {
+  const id = positional[0] || flags.id;
+  const title = flags.title || positional.slice(1).join(' ');
+  const record = createTaskRecord({
+    id,
+    title,
+    tier: flags.tier || 'T2',
+    status: flags.status || 'todo',
+    milestone: flags.milestone || 'M1',
+    dependsOn: asList(flags.depends || flags['depends-on']),
+    allowedFiles: asList(flags.files || flags['allowed-files']),
+    outOfBounds: asList(flags['out-of-bounds'] || flags.oob),
+    acceptanceTests: asList(flags.tests || flags['acceptance-tests']),
+    invariants: Array.isArray(flags.invariant)
+      ? flags.invariant
+      : flags.invariant
+        ? [String(flags.invariant)]
+        : [],
+    acceptanceCriteria: Array.isArray(flags.criteria)
+      ? flags.criteria
+      : flags.criteria
+        ? [String(flags.criteria)]
+        : [],
+    diffBudget: flags['diff-budget'] ? Number(flags['diff-budget']) : null,
+    highRiskApprovedBy: flags['approved-by'] || null,
+  });
+
+  const effectiveDoc = loadEffectiveTasksDoc(ctx.repoRoot);
+  if (findTask(effectiveDoc, record.id)) {
+    throw new Error(`Task "${record.id}" already exists.`);
+  }
+
+  const onBaseBranch = !ctx.branch || ctx.branch === cfg.baseBranch || ctx.branch === 'HEAD';
+  if (flags.direct || onBaseBranch) {
+    const baseDoc = loadTasksDoc(ctx.repoRoot);
+    const nextDoc = JSON.parse(JSON.stringify(baseDoc));
+    nextDoc.tasks.push(record);
+    nextDoc.updated_at = formatUtcTimestamp();
+    const check = validateAppendOnlyTransition(baseDoc, nextDoc);
+    if (!check.ok) {
+      throw new Error(`Append-only violation: ${check.violations.join('; ')}`);
+    }
+    writeJson(getTasksPath(ctx.repoRoot), nextDoc);
+    if (flags.json) {
+      console.log(JSON.stringify({ mode: 'direct', task: record }, null, 2));
+    } else {
+      console.log(`Added task ${record.id} (${record.tier}) directly to tasks.json.`);
+    }
+  } else {
+    const emitted = emitTaskEvent(ctx.repoRoot, {
+      type: 'add_task',
+      task_id: record.id,
+      task: record,
+    });
+    if (flags.json) {
+      console.log(JSON.stringify({ mode: 'event', event: emitted.relPath, task: record }, null, 2));
+    } else {
+      console.log(`Emitted conflict-free add_task event for ${record.id} at ${emitted.relPath}.`);
+    }
+  }
+  return 0;
+}
+
+function cmdList(ctx, flags) {
+  const doc = loadEffectiveTasksDoc(ctx.repoRoot);
+  const claims = listClaims(ctx.gitCommonDir);
+  const claimMap = new Map(claims.map((c) => [c.task_id, c]));
+
+  let tasks = doc.tasks;
+  if (flags.status) tasks = tasks.filter((t) => t.status === flags.status);
+  if (flags.tier) tasks = tasks.filter((t) => t.tier === flags.tier);
+  if (flags.milestone) tasks = tasks.filter((t) => t.milestone === flags.milestone);
+
+  const enriched = tasks.map((t) => ({
+    ...t,
+    active_claim: claimMap.get(t.id) || null,
+  }));
+
+  if (flags.json) {
+    console.log(JSON.stringify(enriched, null, 2));
+    return 0;
+  }
+
+  if (enriched.length === 0) {
+    console.log('(No matching tasks in queue.)');
+    return 0;
+  }
+
+  for (const t of enriched) {
+    const claimStr = t.active_claim
+      ? ` [CLAIMED by ${t.active_claim.agent}/${t.active_claim.ide} on ${t.active_claim.branch}]`
+      : '';
+    console.log(`${t.id} | ${t.tier} | ${t.status.padEnd(12)} | ${t.milestone || '-'} | ${t.title}${claimStr}`);
+  }
+  return 0;
+}
+
+function cmdShow(ctx, positional, flags) {
+  const id = positional[0];
+  if (!id) throw new Error('Usage: harness task show <task-id>');
+  const doc = loadEffectiveTasksDoc(ctx.repoRoot);
+  const task = findTask(doc, id);
+  if (!task) throw new Error(`Task "${id}" not found.`);
+  const claim = getClaim(ctx.gitCommonDir, id);
+
+  if (flags.json) {
+    console.log(JSON.stringify({ task, claim }, null, 2));
+    return 0;
+  }
+
+  console.log(`Task: ${task.id} — ${task.title}`);
+  console.log(`Tier: ${task.tier} | Status: ${task.status} | Milestone: ${task.milestone || '-'}`);
+  console.log(`Depends on: ${(task.depends_on || []).join(', ') || '(none)'}`);
+  console.log(`Allowed files: ${(task.allowed_files || []).join(', ') || '(none)'}`);
+  console.log(`Out-of-bounds: ${(task.out_of_bounds || []).join(', ') || '(none)'}`);
+  console.log(`Acceptance tests: ${(task.acceptance_tests || []).join(', ') || '(none)'}`);
+  if (task.invariants && task.invariants.length) {
+    console.log('Invariants:');
+    for (const inv of task.invariants) console.log(`  - ${inv}`);
+  }
+  if (task.acceptance_criteria && task.acceptance_criteria.length) {
+    console.log('Acceptance Criteria:');
+    for (const ac of task.acceptance_criteria) console.log(`  - ${ac}`);
+  }
+  if (claim) {
+    console.log(
+      `Active Claim: agent=${claim.agent} ide=${claim.ide} model=${claim.model} branch=${claim.branch} worktree=${claim.worktree} expires=${claim.expires_at} attempts=${claim.attempts}`,
+    );
+  } else {
+    console.log('Active Claim: (none)');
+  }
+  return 0;
+}
+
+function cmdClaim(ctx, cfg, positional, flags) {
+  const id = positional[0];
+  if (!id) throw new Error('Usage: harness task claim <task-id> [--agent ...] [--ide ...] [--model ...]');
+  const doc = loadEffectiveTasksDoc(ctx.repoRoot);
+  const task = findTask(doc, id);
+  if (!task) throw new Error(`Task "${id}" not found in tasks.json.`);
+
+  if (task.status === 'done') {
+    throw new Error(`Task "${id}" is already "done".`);
+  }
+
+  // Enforce task dependency completion before claiming
+  for (const depId of task.depends_on || []) {
+    const dep = findTask(doc, depId);
+    if (!dep || dep.status !== 'done') {
+      throw new Error(
+        `Cannot claim "${id}": dependency "${depId}" is "${dep ? dep.status : 'missing'}" (must be "done").`,
+      );
+    }
+  }
+
+  const requestedTier = flags.tier || task.tier || 'T2';
+  const ttl = flags.ttl ? Number(flags.ttl) : cfg.leaseTtlMinutes;
+
+  const { claim, reaped } = acquireClaim(ctx.gitCommonDir, {
+    taskId: id,
+    agent: flags.agent || process.env.HARNESS_AGENT || 'agent',
+    ide: flags.ide || process.env.HARNESS_IDE || 'cli',
+    model: flags.model || process.env.HARNESS_MODEL || 'unknown',
+    tier: requestedTier,
+    worktree: ctx.repoRoot,
+    branch: ctx.branch,
+    allowedFiles: task.allowed_files || [],
+    leaseTtlMinutes: ttl,
+  });
+
+  let eventRel = null;
+  if (!flags['no-event'] && task.status !== 'in-progress') {
+    const ev = emitTaskEvent(ctx.repoRoot, {
+      type: 'status_change',
+      task_id: id,
+      status: 'in-progress',
+      agent: claim.agent,
+      ide: claim.ide,
+      model: claim.model,
+    });
+    eventRel = ev.relPath;
+  }
+
+  if (flags.json) {
+    console.log(JSON.stringify({ claim, reapedCount: reaped.length, event: eventRel }, null, 2));
+  } else {
+    if (reaped.length > 0) {
+      console.log(`Reaped ${reaped.length} expired lease(s): ${reaped.map((r) => r.task_id).join(', ')}`);
+    }
+    console.log(`Claimed ${id} (${claim.tier}) for ${claim.agent}/${claim.ide} (model=${claim.model}).`);
+    console.log(`Worktree: ${claim.worktree} | Branch: ${claim.branch} | Lease expires: ${claim.expires_at}`);
+    if (eventRel) console.log(`Emitted status event: ${eventRel}`);
+  }
+  return 0;
+}
+
+function cmdHeartbeat(ctx, positional, flags) {
+  const id = positional[0];
+  if (!id) throw new Error('Usage: harness task heartbeat <task-id> [--ttl <minutes>]');
+  const ttl = flags.ttl ? Number(flags.ttl) : null;
+  const claim = heartbeatClaim(ctx.gitCommonDir, id, { leaseTtlMinutes: ttl });
+  if (flags.json) {
+    console.log(JSON.stringify(claim, null, 2));
+  } else {
+    console.log(`Renewed lease for ${id}. New expiry: ${claim.expires_at}`);
+  }
+  return 0;
+}
+
+function cmdUnlock(ctx, positional, flags) {
+  const id = positional[0];
+  if (!id) throw new Error('Usage: harness task unlock <task-id> [--force]');
+  const res = unlockClaim(ctx.gitCommonDir, id, {
+    force: Boolean(flags.force),
+    worktree: ctx.repoRoot,
+  });
+  if (flags.json) {
+    console.log(JSON.stringify(res, null, 2));
+  } else if (res.unlocked) {
+    console.log(`Unlocked claim for ${id}.`);
+  } else {
+    console.log(`No active claim found for ${id}.`);
+  }
+  return 0;
+}
+
+function cmdNote(ctx, positional, flags) {
+  const id = positional[0];
+  const message = flags.message || positional.slice(1).join(' ');
+  if (!id || !message) {
+    throw new Error('Usage: harness task note <task-id> --message "..." [--kind assumption|escalation|note]');
+  }
+  const doc = loadEffectiveTasksDoc(ctx.repoRoot);
+  if (!findTask(doc, id)) throw new Error(`Task "${id}" not found.`);
+
+  const emitted = emitTaskEvent(ctx.repoRoot, {
+    type: 'note',
+    task_id: id,
+    kind: flags.kind || 'assumption',
+    author: flags.author || process.env.HARNESS_AGENT || 'agent',
+    message,
+  });
+
+  if (flags.json) {
+    console.log(JSON.stringify({ event: emitted.relPath, data: emitted.event }, null, 2));
+  } else {
+    console.log(`Recorded ${emitted.event.kind} note for ${id} at ${emitted.relPath}.`);
+  }
+  return 0;
+}
+
+function cmdBlock(ctx, positional, flags) {
+  const id = positional[0];
+  const reason = flags.reason || positional.slice(1).join(' ');
+  if (!id || !reason) {
+    throw new Error('Usage: harness task block <task-id> --reason "..." [--escalate T1]');
+  }
+  const doc = loadEffectiveTasksDoc(ctx.repoRoot);
+  if (!findTask(doc, id)) throw new Error(`Task "${id}" not found.`);
+
+  const emitted = emitTaskEvent(ctx.repoRoot, {
+    type: 'status_change',
+    task_id: id,
+    status: 'blocked',
+    blocked_reason: reason,
+    escalate_to: flags.escalate || 'T1',
+    last_error_log: flags.log || null,
+  });
+
+  if (flags.json) {
+    console.log(JSON.stringify({ event: emitted.relPath, data: emitted.event }, null, 2));
+  } else {
+    console.log(`Marked ${id} as blocked (escalate -> ${emitted.event.escalate_to}) at ${emitted.relPath}.`);
+  }
+  return 0;
+}
+
+function cmdReap(ctx, flags) {
+  const reaped = reapStaleClaims(ctx.gitCommonDir);
+  if (flags.json) {
+    console.log(JSON.stringify({ reaped }, null, 2));
+  } else if (reaped.length === 0) {
+    console.log('No stale claims to reap.');
+  } else {
+    console.log(`Reaped ${reaped.length} stale claim(s): ${reaped.map((r) => r.task_id).join(', ')}`);
+  }
+  return 0;
+}
+
+function printTaskHelp() {
+  console.log(`Usage: harness task <subcommand>
+
+Subcommands:
+  add <id> --title "..." [options]   Add a bounded task (append-only)
+  list [--status ...] [--tier ...]   List tasks with live parallel claims
+  show <id>                          Show full task contract & claim details
+  claim <id> [options]               Atomically claim task (blocks duplicates & file overlaps)
+  heartbeat <id> [--ttl <min>]       Renew active claim lease
+  unlock <id> [--force]              Release a claim
+  note <id> --message "..."          Log an explicit assumption/escalation note
+  block <id> --reason "..."          Mark task blocked and escalate to T1
+  reap                               Reap expired claim leases`);
+}

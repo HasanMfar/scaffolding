@@ -1,0 +1,12 @@
+#!/usr/bin/env sh
+# Managed by Multi-Agent Coding Harness (`harness hooks install`)
+set -e
+
+if command -v harness >/dev/null 2>&1; then
+  harness hooks run-pre-commit
+elif [ -f "./bin/harness.mjs" ]; then
+  node ./bin/harness.mjs hooks run-pre-commit
+else
+  echo "[harness] Warning: harness CLI not found on PATH; skipping pre-commit hook." >&2
+  exit 0
+fi

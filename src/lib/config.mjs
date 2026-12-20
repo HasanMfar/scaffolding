@@ -21,6 +21,8 @@ export const DEFAULT_CONFIG = {
     '**/*.key',
     '.env',
     '.env.*',
+    '**/.env',
+    '**/.env.*',
     '.github/workflows/**',
   ],
   ruleTargets: [

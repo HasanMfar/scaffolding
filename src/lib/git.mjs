@@ -190,7 +190,10 @@ export function getFileAtRef(repoRoot, ref, relPosixPath) {
 }
 
 export function getUntrackedFiles(repoRoot) {
-  const res = runGit(['ls-files', '--others', '--exclude-standard'], { cwd: repoRoot, allowFailure: true });
+  const res = runGit(['-c', 'core.quotepath=false', 'ls-files', '--others', '--exclude-standard'], {
+    cwd: repoRoot,
+    allowFailure: true,
+  });
   if (!res.ok || !res.stdout) return [];
   return res.stdout
     .split('\n')
@@ -198,13 +201,27 @@ export function getUntrackedFiles(repoRoot) {
     .filter(Boolean);
 }
 
-export function getStagedFiles(repoRoot) {
-  const res = runGit(['diff', '--cached', '--name-only'], { cwd: repoRoot, allowFailure: true });
+export function getStagedFiles(repoRoot, { diffFilter = null } = {}) {
+  const args = ['-c', 'core.quotepath=false', 'diff', '--cached', '--no-renames', '--name-only'];
+  if (diffFilter) args.push(`--diff-filter=${diffFilter}`);
+  const res = runGit(args, { cwd: repoRoot, allowFailure: true });
   if (!res.ok || !res.stdout) return [];
   return res.stdout
     .split('\n')
     .map((line) => toPosixPath(line))
     .filter(Boolean);
+}
+
+export function getStagedFileBuffer(repoRoot, relPosixPath) {
+  try {
+    return execFileSync('git', ['show', `:${toPosixPath(relPosixPath)}`], {
+      cwd: repoRoot,
+      stdio: ['ignore', 'pipe', 'pipe'],
+      maxBuffer: 20 * 1024 * 1024,
+    });
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -218,20 +235,26 @@ export function inspectChanges(repoRoot, { compareBase = null, ignorePatterns = 
   let diffChunks = [];
 
   if (compareBase) {
-    const nsRes = runGit(['diff', '--name-status', compareBase], { cwd: repoRoot, allowFailure: true });
+    const nsRes = runGit(['-c', 'core.quotepath=false', 'diff', '--no-renames', '--name-status', compareBase], {
+      cwd: repoRoot,
+      allowFailure: true,
+    });
     if (nsRes.ok && nsRes.stdout) {
       for (const line of nsRes.stdout.split('\n')) {
         if (!line.trim()) continue;
         const parts = line.split('\t');
         const status = parts[0];
-        const filePath = toPosixPath(parts[parts.length - 1]);
+        const filePath = toPosixPath(parts.slice(1).join('\t'));
         if (!isIgnored(filePath)) {
           nameStatusMap.set(filePath, status);
         }
       }
     }
 
-    const statRes = runGit(['diff', '--numstat', compareBase], { cwd: repoRoot, allowFailure: true });
+    const statRes = runGit(['-c', 'core.quotepath=false', 'diff', '--no-renames', '--numstat', compareBase], {
+      cwd: repoRoot,
+      allowFailure: true,
+    });
     if (statRes.ok && statRes.stdout) {
       for (const line of statRes.stdout.split('\n')) {
         if (!line.trim()) continue;
@@ -244,24 +267,33 @@ export function inspectChanges(repoRoot, { compareBase = null, ignorePatterns = 
       }
     }
 
-    const diffRes = runGit(['diff', compareBase], { cwd: repoRoot, allowFailure: true });
+    const diffRes = runGit(['-c', 'core.quotepath=false', 'diff', '--no-renames', compareBase], {
+      cwd: repoRoot,
+      allowFailure: true,
+    });
     if (diffRes.ok && diffRes.stdout) {
       diffChunks.push(diffRes.stdout);
     }
   } else {
     // No commits yet: inspect staged files
-    const stagedRes = runGit(['diff', '--cached', '--name-status'], { cwd: repoRoot, allowFailure: true });
+    const stagedRes = runGit(['-c', 'core.quotepath=false', 'diff', '--cached', '--no-renames', '--name-status'], {
+      cwd: repoRoot,
+      allowFailure: true,
+    });
     if (stagedRes.ok && stagedRes.stdout) {
       for (const line of stagedRes.stdout.split('\n')) {
         if (!line.trim()) continue;
         const parts = line.split('\t');
-        const filePath = toPosixPath(parts[parts.length - 1]);
+        const filePath = toPosixPath(parts.slice(1).join('\t'));
         if (!isIgnored(filePath)) {
           nameStatusMap.set(filePath, parts[0]);
         }
       }
     }
-    const statRes = runGit(['diff', '--cached', '--numstat'], { cwd: repoRoot, allowFailure: true });
+    const statRes = runGit(['-c', 'core.quotepath=false', 'diff', '--cached', '--no-renames', '--numstat'], {
+      cwd: repoRoot,
+      allowFailure: true,
+    });
     if (statRes.ok && statRes.stdout) {
       for (const line of statRes.stdout.split('\n')) {
         if (!line.trim()) continue;
@@ -273,7 +305,10 @@ export function inspectChanges(repoRoot, { compareBase = null, ignorePatterns = 
         numstatMap.set(filePath, { added, deleted });
       }
     }
-    const diffRes = runGit(['diff', '--cached'], { cwd: repoRoot, allowFailure: true });
+    const diffRes = runGit(['-c', 'core.quotepath=false', 'diff', '--cached', '--no-renames'], {
+      cwd: repoRoot,
+      allowFailure: true,
+    });
     if (diffRes.ok && diffRes.stdout) {
       diffChunks.push(diffRes.stdout);
     }
@@ -287,20 +322,32 @@ export function inspectChanges(repoRoot, { compareBase = null, ignorePatterns = 
     }
     const absPath = path.join(repoRoot, relPath);
     if (fs.existsSync(absPath) && fs.statSync(absPath).isFile()) {
-      const content = normalizeNewlines(fs.readFileSync(absPath, 'utf8'));
-      const lines = content.length === 0 ? [] : content.split('\n');
-      const lineCount = lines.length > 0 && lines[lines.length - 1] === '' ? lines.length - 1 : lines.length;
-      numstatMap.set(relPath, { added: lineCount, deleted: 0 });
-      diffChunks.push(
-        [
-          `diff --git a/${relPath} b/${relPath}`,
-          'new file mode 100644',
-          '--- /dev/null',
-          `+++ b/${relPath}`,
-          `@@ -0,0 +1,${lineCount} @@`,
-          ...lines.slice(0, lineCount).map((l) => `+${l}`),
-        ].join('\n'),
-      );
+      const buf = fs.readFileSync(absPath);
+      if (buf.includes(0)) {
+        numstatMap.set(relPath, { added: 0, deleted: 0 });
+        diffChunks.push(
+          [
+            `diff --git a/${relPath} b/${relPath}`,
+            'new file mode 100644',
+            `Binary files /dev/null and b/${relPath} differ`,
+          ].join('\n'),
+        );
+      } else {
+        const content = normalizeNewlines(buf.toString('utf8'));
+        const lines = content.length === 0 ? [] : content.split('\n');
+        const lineCount = lines.length > 0 && lines[lines.length - 1] === '' ? lines.length - 1 : lines.length;
+        numstatMap.set(relPath, { added: lineCount, deleted: 0 });
+        diffChunks.push(
+          [
+            `diff --git a/${relPath} b/${relPath}`,
+            'new file mode 100644',
+            '--- /dev/null',
+            `+++ b/${relPath}`,
+            `@@ -0,0 +1,${lineCount} @@`,
+            ...lines.slice(0, lineCount).map((l) => `+${l}`),
+          ].join('\n'),
+        );
+      }
     }
   }
 

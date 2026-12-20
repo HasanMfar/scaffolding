@@ -35,7 +35,8 @@ import {
   scanFilesForSecrets,
 } from './hooks.mjs';
 
-const SKIPPED_TEST_RE = /\b(?:it|test|describe|suite)\.skip\s*\(|\bt\.skip\s*\(|\bx(?:it|test|describe)\s*\(|@pytest\.mark\.skip\b/;
+const SKIPPED_TEST_RE =
+  /\b(?:it|test|describe|suite)\.(?:skip|only|todo)\s*\(|\bt\.(?:skip|todo)\s*\(|\bx(?:it|test|describe)\s*\(|@pytest\.mark\.skip\b|\b(?:it|test|describe|suite)\s*\([^)]*,\s*\{[^}]*\b(?:skip|todo)\s*:(?!\s*false\b)/;
 
 export function getModelFamily(modelName) {
   const m = String(modelName || '').toLowerCase();
@@ -183,6 +184,21 @@ export function verifyTask(
     throw new Error(`Task "${taskId}" is already marked "done". Pass --reverify to run verification again.`);
   }
 
+  const claim = getClaim(ctx.gitCommonDir, taskId);
+  if (claim && claim.worktree) {
+    const claimWt = toPosixPath(claim.worktree);
+    const curWt = toPosixPath(ctx.repoRoot);
+    const sameWt = process.platform === 'win32'
+      ? claimWt.toLowerCase() === curWt.toLowerCase()
+      : claimWt === curWt;
+    if (!sameWt) {
+      throw new Error(
+        `Task "${taskId}" is actively claimed in another worktree ("${claim.worktree}", agent="${claim.agent}", ide="${claim.ide}"). ` +
+          `Run \`harness verify ${taskId}\` from that worktree, or unlock the claim first.`,
+      );
+    }
+  }
+
   const failures = [];
   const warnings = [];
   const checkLogs = [];
@@ -288,7 +304,7 @@ export function verifyTask(
   }
 
   // 5. Diff budget check (~150 lines default)
-  const diffBudget = typeof task.diff_budget === 'number' ? task.diff_budget : cfg.diffBudgetLines;
+  const diffBudget = Number.isFinite(task.diff_budget) && task.diff_budget > 0 ? task.diff_budget : cfg.diffBudgetLines;
   if (changes.totalChangedLines > diffBudget) {
     failures.push(
       `Diff budget exceeded: ${changes.totalChangedLines} changed lines (+${changes.addedLines}/-${changes.deletedLines}) > limit of ${diffBudget} lines. ` +
@@ -296,8 +312,9 @@ export function verifyTask(
     );
   }
 
-  // 6. Secret scan on changed files
-  const secretFindings = scanFilesForSecrets(ctx.repoRoot, changes.allChanged);
+  // 6. Secret scan on non-deleted changed files
+  const presentChanged = changes.allChanged.filter((f) => !changes.deletedFiles.includes(f));
+  const secretFindings = scanFilesForSecrets(ctx.repoRoot, presentChanged);
   if (secretFindings.length > 0) {
     failures.push(
       `Secret scan failed (${secretFindings.length} finding(s)): ` +
@@ -318,7 +335,7 @@ export function verifyTask(
     const testContent = normalizeNewlines(fs.readFileSync(absTest, 'utf8'));
     if (SKIPPED_TEST_RE.test(testContent)) {
       failures.push(
-        `Locked acceptance test "${relTest}" contains a skipped test (.skip / xit / pytest.mark.skip). ` +
+        `Locked acceptance test "${relTest}" contains a skipped test or weakened modifier (.skip / .only / .todo / { skip: true } / xit / pytest.mark.skip). ` +
           `Weakening or skipping tests to pass verification is forbidden.`,
       );
     }
@@ -347,16 +364,17 @@ export function verifyTask(
     }
   }
 
-  const claim = getClaim(ctx.gitCommonDir, taskId);
-
   // 9. Handle FAILURE + Retry Loop Circuit Breaker
   if (failures.length > 0) {
     const logsDir = path.join(ctx.repoRoot, '.harness', 'logs');
     ensureDir(logsDir);
 
-    const attemptState = recordVerifyFailureAttempt(ctx.gitCommonDir, taskId, { errorLogPath: null });
+    const safeTaskId = taskId.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const attemptState = recordVerifyFailureAttempt(ctx.gitCommonDir, taskId, {
+      makeErrorLogPath: (n) => toPosixPath(path.relative(ctx.repoRoot, path.join(logsDir, `${safeTaskId}-attempt-${n}.log`))),
+    });
     const attemptNum = attemptState.attempts;
-    const logFilename = `${taskId.replace(/[^a-zA-Z0-9_-]/g, '_')}-attempt-${attemptNum}.log`;
+    const logFilename = `${safeTaskId}-attempt-${attemptNum}.log`;
     const logAbsPath = path.join(logsDir, logFilename);
     const logRelPath = toPosixPath(path.relative(ctx.repoRoot, logAbsPath));
 
@@ -379,11 +397,6 @@ export function verifyTask(
 
     atomicWriteFile(logAbsPath, rawLogBody);
 
-    // Update stored last_error_log
-    if (claim) {
-      updateClaimStatus(ctx.gitCommonDir, taskId, 'active', { last_error_log: logRelPath });
-    }
-
     let circuitBreakerTriggered = false;
     let stashRef = null;
     let blockedEvent = null;
@@ -391,42 +404,39 @@ export function verifyTask(
     if (!noCircuitBreaker && attemptNum >= cfg.maxRetries) {
       circuitBreakerTriggered = true;
 
-      // Preserve any existing conflict-free harness fragments before running universal git stash push -u
-      const preservedFragments = [];
-      for (const relDir of ['.harness/events', '.harness/history']) {
-        const absDir = path.join(ctx.repoRoot, relDir);
-        if (fs.existsSync(absDir)) {
-          for (const fname of fs.readdirSync(absDir)) {
-            const absFile = path.join(absDir, fname);
-            if (fs.statSync(absFile).isFile()) {
-              preservedFragments.push({
-                absPath: absFile,
-                content: fs.readFileSync(absFile),
-              });
+      // Auto-stash/revert dirty implementation files explicitly by path, excluding conflict-free harness artifacts
+      // so `git stash pop` later restores work cleanly without colliding on .harness/events/ or .harness/logs/.
+      const statusRes = runGit(['-c', 'core.quotepath=false', 'status', '--porcelain', '--untracked-files=all'], {
+        cwd: ctx.repoRoot,
+        allowFailure: true,
+      });
+      if (statusRes.ok && statusRes.stdout.trim().length > 0) {
+        const filesToStash = [];
+        for (const rawLine of statusRes.stdout.split('\n')) {
+          if (!rawLine.trim()) continue;
+          const pathPart = rawLine.slice(3).trim();
+          const paths = pathPart.includes(' -> ') ? pathPart.split(' -> ') : [pathPart];
+          for (const p of paths) {
+            const clean = toPosixPath(p.replace(/^"|"$/g, ''));
+            if (clean && !matchesAnyGlob(clean, artifactGlobs)) {
+              filesToStash.push(clean);
             }
+          }
+        }
+        const uniqueFiles = Array.from(new Set(filesToStash));
+        if (uniqueFiles.length > 0) {
+          const stashMsg = `harness-circuit-breaker:${taskId}:attempt-${attemptNum}`;
+          const stashRes = runGit(['stash', 'push', '-u', '-m', stashMsg, '--', ...uniqueFiles], {
+            cwd: ctx.repoRoot,
+            allowFailure: true,
+          });
+          if (stashRes.ok && !/No local changes to save/i.test(stashRes.stdout)) {
+            const topStash = runGit(['rev-parse', '--short', 'stash@{0}'], { cwd: ctx.repoRoot, allowFailure: true });
+            stashRef = topStash.ok ? `stash@{0} (${topStash.stdout.trim()})` : 'stash@{0}';
           }
         }
       }
 
-      // Auto-stash/revert dirty working tree (tracked + untracked implementation files)
-      const statusRes = runGit(['status', '--porcelain'], { cwd: ctx.repoRoot, allowFailure: true });
-      if (statusRes.ok && statusRes.stdout.trim().length > 0) {
-        const stashMsg = `harness-circuit-breaker:${taskId}:attempt-${attemptNum}`;
-        const stashRes = runGit(['stash', 'push', '-u', '-m', stashMsg], {
-          cwd: ctx.repoRoot,
-          allowFailure: true,
-        });
-        if (stashRes.ok && !/No local changes to save/i.test(stashRes.stdout)) {
-          const topStash = runGit(['rev-parse', '--short', 'stash@{0}'], { cwd: ctx.repoRoot, allowFailure: true });
-          stashRef = topStash.ok ? `stash@{0} (${topStash.stdout.trim()})` : 'stash@{0}';
-        }
-      }
-
-      // Restore preserved harness fragments & ensure raw error log remains on disk
-      for (const item of preservedFragments) {
-        ensureDir(path.dirname(item.absPath));
-        fs.writeFileSync(item.absPath, item.content);
-      }
       ensureDir(logsDir);
       atomicWriteFile(logAbsPath, rawLogBody);
 

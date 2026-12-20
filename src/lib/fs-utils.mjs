@@ -2,6 +2,60 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
+const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
+
+export function sleepSync(ms) {
+  Atomics.wait(SLEEP_BUF, 0, 0, ms);
+}
+
+const TRANSIENT_WIN_FS_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+
+export function withFileLock(lockPath, fn, { timeoutMs = 5000, staleLockMs = 15000 } = {}) {
+  ensureDir(path.dirname(lockPath));
+  const start = Date.now();
+  let acquired = false;
+
+  while (!acquired) {
+    try {
+      const fd = fs.openSync(lockPath, 'wx');
+      fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: formatUtcTimestamp() }));
+      fs.closeSync(fd);
+      acquired = true;
+    } catch (err) {
+      if (err && (err.code === 'EEXIST' || TRANSIENT_WIN_FS_CODES.has(err.code))) {
+        if (err.code === 'EEXIST') {
+          try {
+            const stat = fs.statSync(lockPath);
+            if (Date.now() - stat.mtimeMs > staleLockMs) {
+              fs.unlinkSync(lockPath);
+              continue;
+            }
+          } catch {
+            // lock released concurrently
+            continue;
+          }
+        }
+        if (Date.now() - start > timeoutMs) {
+          throw new Error(`Timed out waiting for lock at ${lockPath}.`);
+        }
+        sleepSync(20);
+      } else {
+        throw err;
+      }
+    }
+  }
+
+  try {
+    return fn();
+  } finally {
+    try {
+      fs.unlinkSync(lockPath);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+}
+
 export function toPosixPath(p) {
   if (!p) return '';
   let normalized = String(p).replace(/\\/g, '/').trim();
@@ -25,26 +79,41 @@ export function atomicWriteFile(filePath, content) {
   const tmpName = `.${path.basename(filePath)}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
   const tmpPath = path.join(dir, tmpName);
   fs.writeFileSync(tmpPath, content, 'utf8');
-  try {
-    fs.renameSync(tmpPath, filePath);
-  } catch (err) {
-    // Windows AV/indexer can briefly lock destination; fall back safely
-    if (err && (err.code === 'EPERM' || err.code === 'EACCES' || err.code === 'EBUSY')) {
+  let lastErr = null;
+  for (let attempt = 0; attempt < 5; attempt += 1) {
+    try {
+      fs.renameSync(tmpPath, filePath);
+      return;
+    } catch (err) {
+      lastErr = err;
+      if (err && TRANSIENT_WIN_FS_CODES.has(err.code)) {
+        sleepSync(15);
+        continue;
+      }
+      break;
+    }
+  }
+
+  // Windows AV/indexer can briefly lock destination; fall back safely
+  if (lastErr && TRANSIENT_WIN_FS_CODES.has(lastErr.code)) {
+    try {
       fs.writeFileSync(filePath, content, 'utf8');
+    } finally {
       try {
         fs.unlinkSync(tmpPath);
       } catch {
         // ignore cleanup error
       }
-    } else {
-      try {
-        fs.unlinkSync(tmpPath);
-      } catch {
-        // ignore
-      }
-      throw err;
     }
+    return;
   }
+
+  try {
+    fs.unlinkSync(tmpPath);
+  } catch {
+    // ignore
+  }
+  throw lastErr;
 }
 
 export function readJson(filePath, fallback = null) {
@@ -120,67 +189,148 @@ function isGlob(p) {
   return /[*?]/.test(p);
 }
 
-function staticPrefix(pattern) {
-  const parts = toPosixPath(pattern).split('/');
-  const prefix = [];
-  for (const seg of parts) {
-    if (isGlob(seg)) break;
-    prefix.push(seg);
+function buildPatternNfa(pattern) {
+  const states = [];
+  const addState = () => {
+    const id = states.length;
+    states.push({ eps: [], trans: [] });
+    return id;
+  };
+
+  const start = addState();
+  let cur = start;
+  const accept = new Set();
+
+  if (!isGlob(pattern)) {
+    for (const ch of pattern) {
+      const next = addState();
+      states[cur].trans.push({ kind: 'lit', ch, next });
+      cur = next;
+    }
+    accept.add(cur);
+    // Match directory prefix semantics identical to matchesGlob(): pattern + '/...'
+    const afterSlash = addState();
+    const inside = addState();
+    states[cur].trans.push({ kind: 'lit', ch: '/', next: afterSlash });
+    states[afterSlash].trans.push({ kind: 'any', next: inside });
+    states[inside].trans.push({ kind: 'any', next: inside });
+    accept.add(inside);
+    return { states, start, accept };
   }
-  return prefix.join('/');
+
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (ch === '*') {
+      if (pattern[i + 1] === '*') {
+        if (pattern[i + 2] === '/') {
+          // (?:.*/)? matches zero directories or any prefix ending in '/'
+          const loop = addState();
+          const next = addState();
+          states[cur].eps.push(next, loop);
+          states[loop].trans.push({ kind: 'any', next: loop });
+          states[loop].trans.push({ kind: 'lit', ch: '/', next });
+          cur = next;
+          i += 3;
+        } else {
+          states[cur].trans.push({ kind: 'any', next: cur });
+          i += 2;
+        }
+      } else {
+        states[cur].trans.push({ kind: 'nonSlash', next: cur });
+        i += 1;
+      }
+    } else if (ch === '?') {
+      const next = addState();
+      states[cur].trans.push({ kind: 'nonSlash', next });
+      cur = next;
+      i += 1;
+    } else {
+      const next = addState();
+      states[cur].trans.push({ kind: 'lit', ch, next });
+      cur = next;
+      i += 1;
+    }
+  }
+  accept.add(cur);
+  return { states, start, accept };
+}
+
+function epsilonClosure(nfa, startState) {
+  const visited = new Set([startState]);
+  const stack = [startState];
+  while (stack.length > 0) {
+    const s = stack.pop();
+    for (const next of nfa.states[s].eps) {
+      if (!visited.has(next)) {
+        visited.add(next);
+        stack.push(next);
+      }
+    }
+  }
+  return Array.from(visited);
+}
+
+function transitionsCompatible(tA, tB) {
+  if (tA.kind === 'lit' && tB.kind === 'lit') return tA.ch === tB.ch;
+  if (tA.kind === 'lit' && tB.kind === 'nonSlash') return tA.ch !== '/';
+  if (tB.kind === 'lit' && tA.kind === 'nonSlash') return tB.ch !== '/';
+  return true;
 }
 
 /**
- * Conservative overlap detector between two path/glob rules.
- * Returns true if there could exist a file matched by both patternA and patternB.
+ * Exact overlap detector between two path/glob rules via product-NFA intersection.
+ * Returns true if and only if there exists a path matched by both patternA and patternB.
  */
-export function patternsOverlap(rawA, rawB) {
+export function patternsOverlap(rawA, rawB, { caseInsensitive = process.platform === 'win32' } = {}) {
   const a = toPosixPath(rawA);
   const b = toPosixPath(rawB);
   if (!a || !b) return false;
 
-  const cmpA = process.platform === 'win32' ? a.toLowerCase() : a;
-  const cmpB = process.platform === 'win32' ? b.toLowerCase() : b;
+  const cmpA = caseInsensitive ? a.toLowerCase() : a;
+  const cmpB = caseInsensitive ? b.toLowerCase() : b;
   if (cmpA === cmpB) return true;
 
-  // Direct match either direction
-  if (matchesGlob(a, b) || matchesGlob(b, a)) return true;
+  const nfaA = buildPatternNfa(cmpA);
+  const nfaB = buildPatternNfa(cmpB);
 
-  // If neither is a glob, check directory containment
-  if (!isGlob(a) && !isGlob(b)) {
-    return cmpA.startsWith(cmpB + '/') || cmpB.startsWith(cmpA + '/');
+  const epsA = nfaA.states.map((_, idx) => epsilonClosure(nfaA, idx));
+  const epsB = nfaB.states.map((_, idx) => epsilonClosure(nfaB, idx));
+
+  const visited = new Set();
+  const queue = [];
+
+  const enqueueClosure = (sA, sB) => {
+    for (const ca of epsA[sA]) {
+      for (const cb of epsB[sB]) {
+        const key = `${ca}:${cb}`;
+        if (!visited.has(key)) {
+          visited.add(key);
+          queue.push([ca, cb]);
+        }
+      }
+    }
+  };
+
+  enqueueClosure(nfaA.start, nfaB.start);
+
+  while (queue.length > 0) {
+    const [sA, sB] = queue.shift();
+    if (nfaA.accept.has(sA) && nfaB.accept.has(sB)) {
+      return true;
+    }
+    const transA = nfaA.states[sA].trans;
+    const transB = nfaB.states[sB].trans;
+    for (const tA of transA) {
+      for (const tB of transB) {
+        if (transitionsCompatible(tA, tB)) {
+          enqueueClosure(tA.next, tB.next);
+        }
+      }
+    }
   }
 
-  // If either starts with a wildcard at root (e.g. **/*.mjs), check extension compatibility
-  const prefA = process.platform === 'win32' ? staticPrefix(a).toLowerCase() : staticPrefix(a);
-  const prefB = process.platform === 'win32' ? staticPrefix(b).toLowerCase() : staticPrefix(b);
-
-  const prefixCompatible =
-    prefA === '' ||
-    prefB === '' ||
-    prefA === prefB ||
-    prefA.startsWith(prefB + '/') ||
-    prefB.startsWith(prefA + '/');
-
-  if (!prefixCompatible) return false;
-
-  // If both have explicit non-wildcard file extensions at the end, and they differ, they cannot overlap
-  const extMatchA = /\.([a-zA-Z0-9]+)$/.exec(a);
-  const extMatchB = /\.([a-zA-Z0-9]+)$/.exec(b);
-  if (extMatchA && extMatchB && extMatchA[1].toLowerCase() !== extMatchB[1].toLowerCase()) {
-    return false;
-  }
-
-  // If one has a static path (no glob) and the other is a glob, matchesGlob above already checked it
-  // except when the static path is a directory containing files matched by the glob (e.g., `src/auth` vs `src/auth/*.mjs`)
-  if (!isGlob(a) && isGlob(b)) {
-    return prefB === '' || prefB === cmpA || prefB.startsWith(cmpA + '/') || cmpA.startsWith(prefB + '/');
-  }
-  if (isGlob(a) && !isGlob(b)) {
-    return prefA === '' || prefA === cmpB || prefA.startsWith(cmpB + '/') || cmpB.startsWith(prefA + '/');
-  }
-
-  return true;
+  return false;
 }
 
 export function copyRecursive(src, dst) {

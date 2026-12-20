@@ -15,6 +15,30 @@ import {
 export const VALID_TIERS = ['T1', 'T2', 'T3'];
 export const VALID_STATUSES = ['todo', 'in-progress', 'blocked', 'needs-review', 'done'];
 
+let eventSeqCounter = 0;
+
+function eventTypePriority(type) {
+  if (type === 'add_task') return 0;
+  if (type === 'note') return 1;
+  if (type === 'status_change') return 2;
+  return 3;
+}
+
+function sortEventItems(events) {
+  return [...events].sort((a, b) => {
+    const ta = String((a.data && a.data.timestamp) || '');
+    const tb = String((b.data && b.data.timestamp) || '');
+    if (ta !== tb) return ta.localeCompare(tb);
+    const pa = eventTypePriority(a.data && a.data.type);
+    const pb = eventTypePriority(b.data && b.data.type);
+    if (pa !== pb) return pa - pb;
+    const sa = typeof (a.data && a.data.seq) === 'number' ? a.data.seq : Number.MAX_SAFE_INTEGER;
+    const sb = typeof (b.data && b.data.seq) === 'number' ? b.data.seq : Number.MAX_SAFE_INTEGER;
+    if (sa !== sb) return sa - sb;
+    return String(a.filename || '').localeCompare(String(b.filename || ''));
+  });
+}
+
 export function getTasksPath(repoRoot) {
   return path.join(repoRoot, 'tasks.json');
 }
@@ -117,8 +141,8 @@ export function validateAppendOnlyTransition(beforeDoc, afterDoc) {
         `tasks.json entry at index ${i} changed ID from "${oldTask.id}" to "${newTask.id}". Reordering or deleting tasks is forbidden (append/status-flip-only).`,
       );
     }
-    if (oldTask.created_at && newTask.created_at && oldTask.created_at !== newTask.created_at) {
-      violations.push(`Task "${oldTask.id}" altered immutable created_at timestamp.`);
+    if (oldTask.created_at && oldTask.created_at !== newTask.created_at) {
+      violations.push(`Task "${oldTask.id}" altered or removed immutable created_at timestamp.`);
     }
   }
 
@@ -157,13 +181,7 @@ export function readPendingEvents(repoRoot) {
       events.push({ filename, absPath: abs, data: parsed });
     }
   }
-  events.sort((a, b) => {
-    const ta = String(a.data.timestamp || '');
-    const tb = String(b.data.timestamp || '');
-    if (ta !== tb) return ta.localeCompare(tb);
-    return a.filename.localeCompare(b.filename);
-  });
-  return events;
+  return sortEventItems(events);
 }
 
 export function emitTaskEvent(repoRoot, eventPayload) {
@@ -173,13 +191,16 @@ export function emitTaskEvent(repoRoot, eventPayload) {
   const timestamp = eventPayload.timestamp || formatUtcTimestamp(now);
   const safeTaskId = String(eventPayload.task_id || 'global').replace(/[^a-zA-Z0-9_-]/g, '_');
   const fileTs = formatFileTimestamp(now);
+  const seq = ++eventSeqCounter;
+  const seqStr = String(seq).padStart(4, '0');
   const rand = crypto.randomBytes(3).toString('hex');
-  const filename = `${safeTaskId}-${fileTs}-${rand}.json`;
+  const filename = `${safeTaskId}-${fileTs}-${seqStr}-${rand}.json`;
   const absPath = path.join(dir, filename);
 
   const event = {
     event_id: filename.replace(/\.json$/, ''),
     timestamp,
+    seq,
     ...eventPayload,
   };
   writeJson(absPath, event);
@@ -232,7 +253,7 @@ export function applyEventsToDoc(baseDoc, events) {
   const applied = [];
   const skipped = [];
 
-  for (const item of events) {
+  for (const item of sortEventItems(events)) {
     const ev = item.data;
     if (ev.type === 'add_task' && ev.task) {
       const existing = findTask(nextDoc, ev.task.id);
@@ -437,9 +458,10 @@ export function archiveMilestoneHistory(repoRoot, milestone, tasksDoc = null) {
   const toKeep = [];
 
   for (const entry of entries) {
-    const matchesMilestoneLine = new RegExp(`\\*\\*Milestone:\\*\\*\\s*${escapeRegex(milestone)}\\b`, 'i').test(entry);
+    const matchesMilestoneLine = new RegExp(`^\\s*-\\s*\\*\\*Milestone:\\*\\*\\s*${escapeRegex(milestone)}\\s*$`, 'im').test(entry);
+    const headingLine = entry.split('\n').find((l) => /^###\s+/.test(l)) || '';
     const matchesTaskId = Array.from(milestoneTaskIds).some((id) =>
-      new RegExp(`\\b${escapeRegex(id)}\\b`).test(entry.split('\n')[0] + ' ' + (entry.split('\n')[1] || '')),
+      new RegExp(`^###\\s+\\S+\\s+\\|\\s+${escapeRegex(id)}(?:\\s+—|\\s*$)`).test(headingLine),
     );
     if (matchesMilestoneLine || matchesTaskId) {
       toArchive.push(entry.trim());
@@ -516,7 +538,11 @@ export function createTaskRecord({
     updated_at: now,
   };
   if (diffBudget !== null && diffBudget !== undefined) {
-    record.diff_budget = Number(diffBudget);
+    const parsedBudget = Number(diffBudget);
+    if (!Number.isFinite(parsedBudget) || parsedBudget <= 0 || !Number.isInteger(parsedBudget)) {
+      throw new Error(`Invalid diff_budget "${diffBudget}". Expected a positive integer.`);
+    }
+    record.diff_budget = parsedBudget;
   }
   if (highRiskApprovedBy) {
     record.high_risk_approved_by = highRiskApprovedBy;

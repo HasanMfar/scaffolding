@@ -17,6 +17,7 @@ import {
   listClaims,
   reapStaleClaims,
   unlockClaim,
+  updateClaimStatus,
 } from '../lib/claims.mjs';
 
 const BOOLEAN_FLAGS = new Set(['json', 'direct', 'force', 'no-event']);
@@ -79,7 +80,7 @@ function cmdAdd(ctx, cfg, positional, flags) {
       : flags.criteria
         ? [String(flags.criteria)]
         : [],
-    diffBudget: flags['diff-budget'] ? Number(flags['diff-budget']) : null,
+    diffBudget: flags['diff-budget'] !== undefined ? flags['diff-budget'] : null,
     highRiskApprovedBy: flags['approved-by'] || null,
   });
 
@@ -212,7 +213,7 @@ function cmdClaim(ctx, cfg, positional, flags) {
   }
 
   const requestedTier = flags.tier || task.tier || 'T2';
-  const ttl = flags.ttl ? Number(flags.ttl) : cfg.leaseTtlMinutes;
+  const ttl = flags.ttl !== undefined ? Number(flags.ttl) : cfg.leaseTtlMinutes;
 
   const { claim, reaped } = acquireClaim(ctx.gitCommonDir, {
     taskId: id,
@@ -255,7 +256,7 @@ function cmdClaim(ctx, cfg, positional, flags) {
 function cmdHeartbeat(ctx, positional, flags) {
   const id = positional[0];
   if (!id) throw new Error('Usage: harness task heartbeat <task-id> [--ttl <minutes>]');
-  const ttl = flags.ttl ? Number(flags.ttl) : null;
+  const ttl = flags.ttl !== undefined ? Number(flags.ttl) : null;
   const claim = heartbeatClaim(ctx.gitCommonDir, id, { leaseTtlMinutes: ttl });
   if (flags.json) {
     console.log(JSON.stringify(claim, null, 2));
@@ -323,6 +324,12 @@ function cmdBlock(ctx, positional, flags) {
     blocked_reason: reason,
     escalate_to: flags.escalate || 'T1',
     last_error_log: flags.log || null,
+  });
+
+  updateClaimStatus(ctx.gitCommonDir, id, 'blocked', {
+    blocked_reason: reason,
+    escalate_to: flags.escalate || 'T1',
+    ...(flags.log ? { last_error_log: flags.log } : {}),
   });
 
   if (flags.json) {

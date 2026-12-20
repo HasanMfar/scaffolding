@@ -8,14 +8,9 @@ import {
   patternsOverlap,
   readJson,
   toPosixPath,
+  withFileLock,
   writeJson,
 } from './fs-utils.mjs';
-
-const SLEEP_BUF = new Int32Array(new SharedArrayBuffer(4));
-
-function sleepSync(ms) {
-  Atomics.wait(SLEEP_BUF, 0, 0, ms);
-}
 
 export function getClaimsDir(gitCommonDir) {
   return path.join(gitCommonDir, 'harness', 'claims');
@@ -30,50 +25,9 @@ export function getClaimPath(gitCommonDir, taskId) {
   return path.join(getClaimsDir(gitCommonDir), `${safeId}.json`);
 }
 
-function withClaimsLock(gitCommonDir, fn, { timeoutMs = 5000, staleLockMs = 15000 } = {}) {
-  const dir = getClaimsDir(gitCommonDir);
-  ensureDir(dir);
-  const lockPath = path.join(dir, '.claim.lock');
-  const start = Date.now();
-  let acquired = false;
-
-  while (!acquired) {
-    try {
-      const fd = fs.openSync(lockPath, 'wx');
-      fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: formatUtcTimestamp() }));
-      fs.closeSync(fd);
-      acquired = true;
-    } catch (err) {
-      if (err && err.code === 'EEXIST') {
-        try {
-          const stat = fs.statSync(lockPath);
-          if (Date.now() - stat.mtimeMs > staleLockMs) {
-            fs.unlinkSync(lockPath);
-            continue;
-          }
-        } catch {
-          // lock released concurrently
-          continue;
-        }
-        if (Date.now() - start > timeoutMs) {
-          throw new Error(`Timed out waiting for claims lock at ${lockPath}.`);
-        }
-        sleepSync(25);
-      } else {
-        throw err;
-      }
-    }
-  }
-
-  try {
-    return fn();
-  } finally {
-    try {
-      fs.unlinkSync(lockPath);
-    } catch {
-      // ignore
-    }
-  }
+function withClaimsLock(gitCommonDir, fn, opts) {
+  const lockPath = path.join(getClaimsDir(gitCommonDir), '.claim.lock');
+  return withFileLock(lockPath, fn, opts);
 }
 
 export function isClaimExpired(claim, now = new Date()) {
@@ -83,7 +37,7 @@ export function isClaimExpired(claim, now = new Date()) {
   return exp <= now.getTime();
 }
 
-export function reapStaleClaims(gitCommonDir, { now = new Date() } = {}) {
+function reapStaleClaimsUnlocked(gitCommonDir, { now = new Date() } = {}) {
   const dir = getClaimsDir(gitCommonDir);
   if (!fs.existsSync(dir)) return [];
 
@@ -105,13 +59,23 @@ export function reapStaleClaims(gitCommonDir, { now = new Date() } = {}) {
       try {
         fs.renameSync(abs, dest);
       } catch {
-        fs.unlinkSync(abs);
+        try {
+          fs.unlinkSync(abs);
+        } catch {
+          // already removed concurrently
+        }
       }
       reaped.push(claim);
     }
   }
 
   return reaped;
+}
+
+export function reapStaleClaims(gitCommonDir, { now = new Date() } = {}) {
+  const dir = getClaimsDir(gitCommonDir);
+  if (!fs.existsSync(dir)) return [];
+  return withClaimsLock(gitCommonDir, () => reapStaleClaimsUnlocked(gitCommonDir, { now }));
 }
 
 export function listClaims(gitCommonDir, { includeExpired = false, now = new Date() } = {}) {
@@ -171,8 +135,11 @@ export function acquireClaim(
     now = new Date(),
   },
 ) {
+  if (!Number.isFinite(leaseTtlMinutes) || leaseTtlMinutes <= 0) {
+    throw new Error(`Invalid lease TTL "${leaseTtlMinutes}". Expected a positive number of minutes.`);
+  }
   return withClaimsLock(gitCommonDir, () => {
-    const reaped = reapStaleClaims(gitCommonDir, { now });
+    const reaped = reapStaleClaimsUnlocked(gitCommonDir, { now });
     const claimPath = getClaimPath(gitCommonDir, taskId);
 
     // 1. Duplicate claim check
@@ -253,7 +220,10 @@ export function heartbeatClaim(gitCommonDir, taskId, { leaseTtlMinutes = null, n
     if (isClaimExpired(claim, now)) {
       throw new Error(`Claim for task "${taskId}" already expired at ${claim.expires_at}. Re-claim the task.`);
     }
-    const ttl = leaseTtlMinutes || claim.lease_ttl_minutes || 60;
+    const ttl = leaseTtlMinutes !== null && leaseTtlMinutes !== undefined ? leaseTtlMinutes : claim.lease_ttl_minutes || 60;
+    if (!Number.isFinite(ttl) || ttl <= 0) {
+      throw new Error(`Invalid lease TTL "${ttl}". Expected a positive number of minutes.`);
+    }
     claim.heartbeat_at = formatUtcTimestamp(now);
     claim.expires_at = formatUtcTimestamp(new Date(now.getTime() + ttl * 60 * 1000));
     claim.lease_ttl_minutes = ttl;
@@ -290,7 +260,11 @@ export function getAttemptState(gitCommonDir, taskId) {
   return readJson(attemptPath, { task_id: taskId, attempts: 0, last_error_log: null, updated_at: null });
 }
 
-export function recordVerifyFailureAttempt(gitCommonDir, taskId, { errorLogPath = null, now = new Date() } = {}) {
+export function recordVerifyFailureAttempt(
+  gitCommonDir,
+  taskId,
+  { errorLogPath = null, makeErrorLogPath = null, now = new Date() } = {},
+) {
   return withClaimsLock(gitCommonDir, () => {
     const attemptsDir = getAttemptsDir(gitCommonDir);
     ensureDir(attemptsDir);
@@ -299,7 +273,8 @@ export function recordVerifyFailureAttempt(gitCommonDir, taskId, { errorLogPath 
 
     const state = readJson(attemptPath, { task_id: taskId, attempts: 0, last_error_log: null });
     state.attempts = (Number(state.attempts) || 0) + 1;
-    state.last_error_log = errorLogPath;
+    const resolvedLogPath = typeof makeErrorLogPath === 'function' ? makeErrorLogPath(state.attempts) : errorLogPath;
+    state.last_error_log = resolvedLogPath;
     state.updated_at = formatUtcTimestamp(now);
     writeJson(attemptPath, state);
 
@@ -307,7 +282,7 @@ export function recordVerifyFailureAttempt(gitCommonDir, taskId, { errorLogPath 
     if (fs.existsSync(claimPath)) {
       const claim = readJson(claimPath);
       claim.attempts = state.attempts;
-      claim.last_error_log = errorLogPath;
+      claim.last_error_log = resolvedLogPath;
       claim.heartbeat_at = formatUtcTimestamp(now);
       atomicWriteFile(claimPath, JSON.stringify(claim, null, 2) + '\n');
     }

@@ -8,7 +8,7 @@ import {
   normalizeNewlines,
   toPosixPath,
 } from './fs-utils.mjs';
-import { getFileAtRef, getStagedFiles, refExists, runGit } from './git.mjs';
+import { getFileAtRef, getStagedFileBuffer, getStagedFiles, refExists, runGit } from './git.mjs';
 import { loadConfig } from './config.mjs';
 import { syncRules } from './rules.mjs';
 import { validateAppendOnlyTransition } from './tasks.mjs';
@@ -29,7 +29,28 @@ export const SECRET_PATTERNS = [
 
 const PLACEHOLDER_RE = /(?:example|changeme|placeholder|your[_-]|dummy|fake|sample|replace[_-]|<[^>]+>|\*{4,}|xxxx|12345678)/i;
 
-const FORBIDDEN_SECRET_FILES = ['.env', '.env.local', '.env.production', '.env.prod', '*.pem', '*.key', '*.p12', '*.pfx'];
+const FORBIDDEN_SECRET_FILES = [
+  '.env',
+  '**/.env',
+  '.env.*',
+  '**/.env.*',
+  '*.pem',
+  '**/*.pem',
+  '*.key',
+  '**/*.key',
+  '*.p12',
+  '**/*.p12',
+  '*.pfx',
+  '**/*.pfx',
+];
+
+function isSafeEnvTemplate(relPosixPath) {
+  const base = path.posix.basename(toPosixPath(relPosixPath)).toLowerCase();
+  return (
+    base.startsWith('.env.') &&
+    (base.endsWith('.example') || base.endsWith('.sample') || base.endsWith('.template') || base.endsWith('.worktree'))
+  );
+}
 
 function redactMatch(str) {
   if (!str || str.length <= 10) return '***REDACTED***';
@@ -66,11 +87,11 @@ export function scanTextForSecrets(text, relFilePath) {
   return findings;
 }
 
-export function scanFilesForSecrets(repoRoot, relFilePaths) {
+export function scanFilesForSecrets(repoRoot, relFilePaths, { readStaged = false } = {}) {
   const findings = [];
   for (const rawFile of relFilePaths) {
     const rel = toPosixPath(rawFile);
-    if (matchesAnyGlob(rel, FORBIDDEN_SECRET_FILES) && !rel.endsWith('.example') && !rel.endsWith('.sample') && !rel.endsWith('.worktree')) {
+    if (matchesAnyGlob(rel, FORBIDDEN_SECRET_FILES) && !isSafeEnvTemplate(rel)) {
       findings.push({
         file: rel,
         line: 0,
@@ -79,12 +100,18 @@ export function scanFilesForSecrets(repoRoot, relFilePaths) {
       });
     }
 
-    const abs = path.join(repoRoot, rel);
-    if (!fs.existsSync(abs)) continue;
-    const stat = fs.statSync(abs);
-    if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue;
+    let buf = null;
+    if (readStaged) {
+      buf = getStagedFileBuffer(repoRoot, rel);
+      if (!buf || buf.length > 2 * 1024 * 1024) continue;
+    } else {
+      const abs = path.join(repoRoot, rel);
+      if (!fs.existsSync(abs)) continue;
+      const stat = fs.statSync(abs);
+      if (!stat.isFile() || stat.size > 2 * 1024 * 1024) continue;
+      buf = fs.readFileSync(abs);
+    }
 
-    const buf = fs.readFileSync(abs);
     // Skip binary files (null byte check)
     if (buf.includes(0)) continue;
 
@@ -99,7 +126,14 @@ export function checkHighRiskPaths(relFilePaths, config) {
   const matched = [];
   for (const rawFile of relFilePaths) {
     const rel = toPosixPath(rawFile);
-    if (matchesAnyGlob(rel, highRiskGlobs)) {
+    const safeTemplate = isSafeEnvTemplate(rel);
+    const isHit = highRiskGlobs.some((pat) => {
+      if (safeTemplate && /(^|\/)\.env\.\*$/i.test(toPosixPath(pat))) {
+        return false;
+      }
+      return matchesAnyGlob(rel, [pat]);
+    });
+    if (isHit) {
       matched.push(rel);
     }
   }
@@ -172,12 +206,13 @@ export function installGitHooks(repoRoot) {
 
 export function runPreCommitChecks(repoRoot, { allowHighRisk = false, skipCheckFast = false } = {}) {
   const cfg = loadConfig(repoRoot);
-  const staged = getStagedFiles(repoRoot);
+  const stagedAll = getStagedFiles(repoRoot);
+  const stagedPresent = getStagedFiles(repoRoot, { diffFilter: 'ACMR' });
   const errors = [];
   const warnings = [];
 
-  // 1. Secret scan on staged files
-  const secretFindings = scanFilesForSecrets(repoRoot, staged);
+  // 1. Secret scan on staged (non-deleted) files using actual staged index blobs
+  const secretFindings = scanFilesForSecrets(repoRoot, stagedPresent, { readStaged: true });
   if (secretFindings.length > 0) {
     errors.push(
       `Secret scan blocked commit (${secretFindings.length} finding(s)):\n` +
@@ -188,8 +223,8 @@ export function runPreCommitChecks(repoRoot, { allowHighRisk = false, skipCheckF
     );
   }
 
-  // 2. High-risk protected path check
-  const highRiskFiles = checkHighRiskPaths(staged, cfg);
+  // 2. High-risk protected path check (includes deletions of high-risk paths)
+  const highRiskFiles = checkHighRiskPaths(stagedAll, cfg);
   if (highRiskFiles.length > 0 && !allowHighRisk && process.env.HARNESS_ALLOW_HIGH_RISK !== '1') {
     errors.push(
       `Protected/high-risk path(s) staged without T1/human sign-off: ${highRiskFiles.join(', ')}.\n` +
@@ -199,20 +234,24 @@ export function runPreCommitChecks(repoRoot, { allowHighRisk = false, skipCheckF
 
   // 3. Rule sync check if AGENTS.md or any rule target is staged
   const ruleFiles = new Set(['AGENTS.md', ...(cfg.ruleTargets || []).map(toPosixPath)]);
-  if (staged.some((f) => ruleFiles.has(f))) {
+  if (stagedAll.some((f) => ruleFiles.has(f))) {
     const syncRes = syncRules(repoRoot, { checkOnly: true, config: cfg });
     if (!syncRes.ok) {
       errors.push(...syncRes.errors);
     }
   }
 
-  // 4. Append/status-flip-only check if tasks.json is staged
-  if (staged.includes('tasks.json') && refExists(repoRoot, 'HEAD')) {
+  // 4. Append/status-flip-only check if tasks.json is staged (inspect actual staged blob)
+  if (stagedAll.includes('tasks.json') && refExists(repoRoot, 'HEAD')) {
     const prevRaw = getFileAtRef(repoRoot, 'HEAD', 'tasks.json');
     if (prevRaw) {
       try {
         const beforeDoc = JSON.parse(prevRaw);
-        const afterDoc = JSON.parse(fs.readFileSync(path.join(repoRoot, 'tasks.json'), 'utf8'));
+        const stagedBuf = getStagedFileBuffer(repoRoot, 'tasks.json');
+        const afterRaw = stagedBuf
+          ? stagedBuf.toString('utf8')
+          : fs.readFileSync(path.join(repoRoot, 'tasks.json'), 'utf8');
+        const afterDoc = JSON.parse(afterRaw);
         const res = validateAppendOnlyTransition(beforeDoc, afterDoc);
         if (!res.ok) {
           errors.push(`tasks.json append/status-flip-only violation:\n  - ${res.violations.join('\n  - ')}`);
@@ -238,7 +277,7 @@ export function runPreCommitChecks(repoRoot, { allowHighRisk = false, skipCheckF
 
   return {
     ok: errors.length === 0,
-    stagedCount: staged.length,
+    stagedCount: stagedAll.length,
     secretFindings,
     highRiskFiles,
     checkFastResult,

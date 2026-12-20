@@ -8,6 +8,7 @@ import {
   normalizeNewlines,
   readJson,
   toPosixPath,
+  withFileLock,
   writeJson,
 } from './fs-utils.mjs';
 import {
@@ -39,53 +40,62 @@ function normalizeWorktreeKey(p) {
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 
+function withWorktreeLock(gitCommonDir, fn) {
+  const lockPath = path.join(gitCommonDir, 'harness', 'worktrees.lock');
+  return withFileLock(lockPath, fn);
+}
+
 export function allocateSlot(gitCommonDir, worktreePath, { existingWorktrees, basePort = 3000, portStep = 100, branch = null, taskId = null } = {}) {
-  const reg = loadRegistry(gitCommonDir);
-  const liveKeys = new Set((existingWorktrees || []).map((w) => normalizeWorktreeKey(w.path)));
-  const newKey = normalizeWorktreeKey(worktreePath);
-  liveKeys.add(newKey);
+  return withWorktreeLock(gitCommonDir, () => {
+    const reg = loadRegistry(gitCommonDir);
+    const liveKeys = new Set((existingWorktrees || []).map((w) => normalizeWorktreeKey(w.path)));
+    const newKey = normalizeWorktreeKey(worktreePath);
+    liveKeys.add(newKey);
 
-  // Prune dead worktree entries
-  for (const key of Object.keys(reg.slots)) {
-    if (!liveKeys.has(key)) {
-      delete reg.slots[key];
+    // Prune dead worktree entries
+    for (const key of Object.keys(reg.slots)) {
+      if (!liveKeys.has(key)) {
+        delete reg.slots[key];
+      }
     }
-  }
 
-  if (reg.slots[newKey]) {
-    return reg.slots[newKey];
-  }
+    if (reg.slots[newKey]) {
+      return reg.slots[newKey];
+    }
 
-  const usedSlots = new Set(Object.values(reg.slots).map((s) => s.slot));
-  let slot = 1;
-  while (usedSlots.has(slot)) {
-    slot += 1;
-  }
+    const usedSlots = new Set(Object.values(reg.slots).map((s) => s.slot));
+    let slot = 1;
+    while (usedSlots.has(slot)) {
+      slot += 1;
+    }
 
-  const port = basePort + slot * portStep;
-  const entry = {
-    path: toPosixPath(path.resolve(worktreePath)),
-    slot,
-    port,
-    api_port: port + 10,
-    db_port: 5432 + slot,
-    branch,
-    task_id: taskId,
-    created_at: formatUtcTimestamp(),
-  };
+    const port = basePort + slot * portStep;
+    const entry = {
+      path: toPosixPath(path.resolve(worktreePath)),
+      slot,
+      port,
+      api_port: port + 10,
+      db_port: 5432 + slot,
+      branch,
+      task_id: taskId,
+      created_at: formatUtcTimestamp(),
+    };
 
-  reg.slots[newKey] = entry;
-  saveRegistry(gitCommonDir, reg);
-  return entry;
+    reg.slots[newKey] = entry;
+    saveRegistry(gitCommonDir, reg);
+    return entry;
+  });
 }
 
 export function releaseSlot(gitCommonDir, worktreePath) {
-  const reg = loadRegistry(gitCommonDir);
-  const key = normalizeWorktreeKey(worktreePath);
-  if (reg.slots[key]) {
-    delete reg.slots[key];
-    saveRegistry(gitCommonDir, reg);
-  }
+  return withWorktreeLock(gitCommonDir, () => {
+    const reg = loadRegistry(gitCommonDir);
+    const key = normalizeWorktreeKey(worktreePath);
+    if (reg.slots[key]) {
+      delete reg.slots[key];
+      saveRegistry(gitCommonDir, reg);
+    }
+  });
 }
 
 export function copyWorktreeIncludes(mainWorktree, targetWorktree) {
@@ -104,18 +114,26 @@ export function copyWorktreeIncludes(mainWorktree, targetWorktree) {
 
   const resolvedMain = path.resolve(mainWorktree);
   const resolvedTarget = path.resolve(targetWorktree);
+  const normMainPrefix = normalizeWorktreeKey(resolvedMain) + path.sep;
 
   for (const relEntry of lines) {
     const cleanRel = toPosixPath(relEntry);
-    if (!cleanRel || cleanRel.startsWith('/') || cleanRel.split('/').includes('..')) {
+    if (
+      !cleanRel ||
+      path.isAbsolute(relEntry) ||
+      cleanRel.startsWith('/') ||
+      /^[a-zA-Z]:/.test(cleanRel) ||
+      cleanRel.split('/').includes('..')
+    ) {
       skipped.push({ entry: relEntry, reason: 'unsafe relative path' });
       continue;
     }
 
     const src = path.resolve(resolvedMain, cleanRel);
     const dst = path.resolve(resolvedTarget, cleanRel);
+    const normSrc = normalizeWorktreeKey(src);
 
-    if (!src.startsWith(resolvedMain + path.sep) && src !== resolvedMain) {
+    if (!normSrc.startsWith(normMainPrefix) && normSrc !== normalizeWorktreeKey(resolvedMain)) {
       skipped.push({ entry: relEntry, reason: 'path traversal blocked' });
       continue;
     }
@@ -251,17 +269,26 @@ export function removeWorktree(cwd, nameOrPath, { force = false } = {}) {
   const ctx = getRepoContext(cwd);
   const worktrees = listWorktrees(ctx.repoRoot);
 
-  // Resolve target by exact path, basename match, or branch match
+  // Resolve target by exact path, exact basename/generated-name/branch match first, then suffix fallback
   const candidateResolved = path.resolve(cwd, nameOrPath);
-  const match = worktrees.find((wt, idx) => {
-    if (idx === 0) return false; // Never remove main worktree
-    const wtKey = normalizeWorktreeKey(wt.path);
-    if (wtKey === normalizeWorktreeKey(candidateResolved)) return true;
-    if (path.basename(wt.path).toLowerCase() === String(nameOrPath).toLowerCase()) return true;
-    if (path.basename(wt.path).toLowerCase().endsWith(`-${String(nameOrPath).toLowerCase()}`)) return true;
-    if (wt.branch && wt.branch.toLowerCase() === String(nameOrPath).toLowerCase()) return true;
-    return false;
-  });
+  const candidateKey = normalizeWorktreeKey(candidateResolved);
+  const lowerInput = String(nameOrPath).toLowerCase();
+  const safeInput = String(nameOrPath).replace(/[^a-zA-Z0-9._-]/g, '-').toLowerCase();
+  const mainBase = path.basename(ctx.mainWorktree).toLowerCase();
+  const linkedWorktrees = worktrees.slice(1);
+
+  const match =
+    linkedWorktrees.find((wt) => {
+      const wtKey = normalizeWorktreeKey(wt.path);
+      const wtBase = path.basename(wt.path).toLowerCase();
+      if (wtKey === candidateKey) return true;
+      if (wtBase === lowerInput || wtBase === `${mainBase}-${safeInput}`) return true;
+      if (wt.branch && (wt.branch.toLowerCase() === lowerInput || wt.branch.toLowerCase() === `agent/${safeInput}`)) {
+        return true;
+      }
+      return false;
+    }) ||
+    linkedWorktrees.find((wt) => path.basename(wt.path).toLowerCase().endsWith(`-${safeInput}`));
 
   if (!match) {
     throw new Error(`Could not find linked worktree matching "${nameOrPath}". Run \`harness worktree list\`.`);

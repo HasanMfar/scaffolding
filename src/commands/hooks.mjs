@@ -54,8 +54,9 @@ Subcommands:
   }
 
   if (sub === 'check-secrets') {
-    const files = flags.files || positional.length ? [...asList(flags.files), ...positional] : getStagedFiles(ctx.repoRoot);
-    const findings = scanFilesForSecrets(ctx.repoRoot, files);
+    const explicit = flags.files || positional.length;
+    const files = explicit ? [...asList(flags.files), ...positional] : getStagedFiles(ctx.repoRoot, { diffFilter: 'ACMR' });
+    const findings = scanFilesForSecrets(ctx.repoRoot, files, { readStaged: !explicit });
     if (flags.json) {
       console.log(JSON.stringify({ ok: findings.length === 0, findings }, null, 2));
     } else if (findings.length === 0) {

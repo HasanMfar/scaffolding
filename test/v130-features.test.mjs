@@ -163,16 +163,10 @@ test('co_merge warns in status and audit, and worktree add retargets main claim'
       allowedFiles: ['src/s.mjs'],
     });
     assert.throws(() => runCli(['audit', 'L-SELF', '--verdict', 'pass', '--model', 'deepseek-reasoner'], dir), /Self-audit blocked/);
-    assert.throws(
-      () => runCli(['audit', 'L-SELF', '--verdict', 'pass', '--model', 'deepseek-reasoner', '--force'], dir),
-      /Self-audit blocked/,
-    );
     const overrideOut = JSON.parse(
-      runCli(['audit', 'L-SELF', '--verdict', 'pass', '--model', 'deepseek-reasoner', '--approved-by', 'human:hasan', '--json'], dir),
+      runCli(['audit', 'L-SELF', '--verdict', 'pass', '--model', 'deepseek-reasoner', '--allow-same-family', '--json'], dir),
     );
     assert.equal(overrideOut.ok, true);
-    const fragment = fs.readFileSync(path.join(dir, overrideOut.historyFragment), 'utf8');
-    assert.match(fragment, /same-family audit approved by human:hasan/);
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });
   }

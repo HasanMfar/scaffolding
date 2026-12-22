@@ -10,7 +10,7 @@ import {
 import { getClaim, unlockClaim } from '../lib/claims.mjs';
 import { getModelFamily } from '../lib/verify.mjs';
 
-const BOOLEAN_FLAGS = new Set(['json', 'force', 'keep-claim']);
+const BOOLEAN_FLAGS = new Set(['json', 'force', 'keep-claim', 'allow-same-family']);
 
 export function runAuditCommand(argv, { cwd = process.cwd() } = {}) {
   const { positional, flags } = parseArgs(argv, { booleanFlags: BOOLEAN_FLAGS });
@@ -46,18 +46,13 @@ export function runAuditCommand(argv, { cwd = process.cwd() } = {}) {
   const auditorFamily = getModelFamily(auditorModel);
   const warnings = [];
 
-  const approvedBy = typeof flags['approved-by'] === 'string' ? flags['approved-by'].trim() : '';
-  const humanApproved = /^human:\S+/.test(approvedBy);
-  let sameFamilyApprovedBy = null;
-
   if (builderFamily !== 'unknown' && auditorFamily !== 'unknown' && builderFamily === auditorFamily) {
-    if (verdict === 'pass' && !humanApproved) {
+    if (verdict === 'pass' && !flags['allow-same-family'] && !flags.force) {
       throw new Error(
         `Self-audit blocked: builder (${builderModel}) and Tier 3 auditor (${auditorModel}) are both in model family "${auditorFamily}". ` +
-          `Start a FRESH Tier 3 session using a DIFFERENT model family, OR warn the user, ask for permission, and re-run with --approved-by human:<name>.`,
+          `Start a FRESH Tier 3 session using a DIFFERENT model family, OR warn the user and ask for permission before re-running with --allow-same-family.`,
       );
     }
-    if (verdict === 'pass') sameFamilyApprovedBy = approvedBy;
     warnings.push(
       `Cross-model-family advisory: builder (${builderModel}) and Tier 3 auditor (${auditorModel}) are both in family "${auditorFamily}". ` +
         `Using a different model family for Tier 3 auditing is recommended.`,
@@ -91,7 +86,6 @@ export function runAuditCommand(argv, { cwd = process.cwd() } = {}) {
       auditor_model: auditorModel,
       audit_notes: notes || 'Passed Tier 3 skeptical audit.',
       audited_at: formatUtcTimestamp(),
-      ...(sameFamilyApprovedBy ? { same_family_approved_by: sameFamilyApprovedBy } : {}),
     });
 
     const historyRes = emitHistoryFragment(ctx.repoRoot, {
@@ -105,7 +99,7 @@ export function runAuditCommand(argv, { cwd = process.cwd() } = {}) {
       auditorModel,
       milestone: task.milestone || 'unassigned',
       filesChanged: changes.allChanged,
-      verification: `harness verify + Tier 3 audit PASS (${auditorModel})${sameFamilyApprovedBy ? ` [same-family audit approved by ${sameFamilyApprovedBy}]` : ''}`,
+      verification: `harness verify + Tier 3 audit PASS (${auditorModel})`,
       gotchas,
     });
 

@@ -17,7 +17,7 @@ import { runAuditCommand } from '../src/commands/audit.mjs';
 import { runHooksCommand } from '../src/commands/hooks.mjs';
 import { runStatusCommand } from '../src/commands/status.mjs';
 
-const VERSION = '1.5.0';
+const VERSION = '1.5.1';
 
 const COMMAND_USAGE = {
   init: 'harness init [--name <name>] [--base-branch <branch>] [--force] [--skip-hooks] [--json]',
@@ -29,7 +29,7 @@ const COMMAND_USAGE = {
   verify:
     'harness verify <task-id> [--base <ref>] [--approved-by T1|human:<name>] [--skip-commands] [--no-circuit-breaker] [--reverify] [--json]',
   audit:
-    'harness audit <task-id> --verdict pass|fail --model <auditor-model> [--notes "..."] [--gotchas "..."] [--escalate T1|T2] [--approved-by human:<name>] [--json]',
+    'harness audit <task-id> --verdict pass|fail --model <auditor-model> [--notes "..."] [--gotchas "..."] [--escalate T1|T2] [--allow-same-family] [--json]',
   'promote-skill':
     'harness promote-skill <slug> [--title "..."] [--mistake "..."] [--root-cause "..."] [--rule "..."] [--step "..."] [--json]',
 };

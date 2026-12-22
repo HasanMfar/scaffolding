@@ -1,6 +1,6 @@
 # Tier Session Prompts (Copy-Paste Handoffs)
 
-Always start a **fresh session / thread** for every task and every tier switch to prevent context degradation. Run `harness task next --tier <T1|T2|T3> --claim` so the agent picks the next ready task automatically.
+Always start a **fresh session / thread** for every task and every tier switch to prevent context degradation. Run `harness task next --tier <T1|T2|T3> --claim` so the agent picks the next ready task automatically. *(If the user explicitly insists on running everything in one session, warn about context degradation and weaker self-audit skepticism, confirm, and still run every `harness verify` / `audit --allow-same-family` gate.)*
 
 ---
 

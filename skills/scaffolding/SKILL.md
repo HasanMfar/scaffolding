@@ -15,6 +15,10 @@ Standard operating playbook for running multiple coding agents/IDEs in parallel 
 | **T2** | Builder / Implementer | Fast IDE / CLI Agent | Claims ONE task at a time (`harness task claim`), edits ONLY `allowed_files`, writes unit tests, runs `harness check-fast` and `harness verify <task-id>`. **Forbidden:** touching `out_of_bounds`, unapproved API/schema changes, high-risk paths without T1/human sign-off, or direct edits to `tasks.json`/`HISTORY.md` on feature branches. Pause & log ambiguity with `harness task note`. |
 | **T3** | Skeptical Verifier & Janitor | Fresh Session, Different Model Family + Deterministic Scripts | Runs zero-token `harness verify <task-id>` first, then audits the raw `git diff` and test logs in `.harness/packets/<task-id>.md` against invariants & acceptance criteria. Issues `harness audit <task-id> --verdict pass\|fail`. **Never trust builder self-summaries; never invent features.** |
 
+> **Single-Session Override Rule:** Default behavior strictly requires a fresh session per task and tier switch (with a different model family for T3). Only if the **user explicitly insists** on running everything in one session:
+> 1. Warn the user about context degradation and weaker self-audit skepticism, and confirm they want to proceed.
+> 2. Still run the full deterministic CLI gates (`harness task add` → `harness verify <id>` → `harness audit <id> --verdict pass --allow-same-family`). Never silently skip `verify` or self-approve without user permission.
+
 ## 2. Standard Execution Loop
 
 1. **Initialize a repository (once):**

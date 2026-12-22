@@ -10,7 +10,7 @@ import {
 import { getClaim, unlockClaim } from '../lib/claims.mjs';
 import { getModelFamily } from '../lib/verify.mjs';
 
-const BOOLEAN_FLAGS = new Set(['json', 'force', 'keep-claim']);
+const BOOLEAN_FLAGS = new Set(['json', 'force', 'keep-claim', 'allow-same-family']);
 
 export function runAuditCommand(argv, { cwd = process.cwd() } = {}) {
   const { positional, flags } = parseArgs(argv, { booleanFlags: BOOLEAN_FLAGS });
@@ -47,6 +47,12 @@ export function runAuditCommand(argv, { cwd = process.cwd() } = {}) {
   const warnings = [];
 
   if (builderFamily !== 'unknown' && auditorFamily !== 'unknown' && builderFamily === auditorFamily) {
+    if (verdict === 'pass' && !flags['allow-same-family'] && !flags.force) {
+      throw new Error(
+        `Self-audit blocked: builder (${builderModel}) and Tier 3 auditor (${auditorModel}) are both in model family "${auditorFamily}". ` +
+          `Start a FRESH Tier 3 session using a DIFFERENT model family, OR warn the user and ask for explicit permission before re-running with --allow-same-family.`,
+      );
+    }
     warnings.push(
       `Cross-model-family advisory: builder (${builderModel}) and Tier 3 auditor (${auditorModel}) are both in family "${auditorFamily}". ` +
         `Using a different model family for Tier 3 auditing is recommended.`,
@@ -119,6 +125,7 @@ export function runAuditCommand(argv, { cwd = process.cwd() } = {}) {
       console.log(`Status event: ${eventRes.relPath}`);
       console.log(`History fragment: ${historyRes.relPath}`);
       console.log(`Next: commit your branch atomically, merge to ${cfg.baseBranch}, and run \`harness sync-state\`.`);
+      console.log(`STOP: Tier 3 audit complete. Start a FRESH session for the next task.`);
     }
     return 0;
   }

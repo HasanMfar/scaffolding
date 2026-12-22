@@ -55,7 +55,8 @@ Checklist:
 1. Verify every acceptance criterion and invariant against the raw diff line-by-line.
 2. Confirm no hidden bloat, silent stubs, weakened/skipped tests, or subtle edge-case regressions exist.
 3. Do NOT invent new features or silently edit implementation code.
-4. Record your verdict using:
+4. If builder and auditor are in the **same model family**, `harness audit --verdict pass` will block it: **STOP, warn the user, and ask for explicit permission** before passing `--allow-same-family` (never override autonomously).
+5. Record your verdict using:
    - PASS: `harness audit <TASK_ID> --verdict pass --model <your-model> --notes "..." --gotchas "..."`
    - FAIL: `harness audit <TASK_ID> --verdict fail --escalate <T2|T1> --model <your-model> --notes "<exact defect>"`
 ```

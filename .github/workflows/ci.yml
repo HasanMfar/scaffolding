@@ -33,5 +33,8 @@ jobs:
           git config --global user.name "CI Bot"
           git config --global user.email "ci@example.com"
 
+      - name: Link harness CLI globally for pre-commit hook tests
+        run: npm link
+
       - name: Check IDE rule sync & run test suite
         run: node ./bin/harness.mjs check-done

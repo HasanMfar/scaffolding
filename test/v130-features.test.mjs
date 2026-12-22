@@ -143,11 +143,30 @@ test('co_merge warns in status and audit, and worktree add retargets main claim'
 
     const wt = addWorktree(dir, { name: 'L-003', taskId: 'L-003' });
     assert.equal(wt.retargetedClaim, true);
-    assert.equal(path.resolve(getClaim(ctx.gitCommonDir, 'L-003').worktree), path.resolve(wt.worktreePath));
+    const norm = (p) => (fs.existsSync(p) ? fs.realpathSync.native(p) : path.resolve(p)).toLowerCase();
+    assert.equal(norm(getClaim(ctx.gitCommonDir, 'L-003').worktree), norm(wt.worktreePath));
 
     emitTaskEvent(wt.worktreePath, { type: 'status_change', task_id: 'L-003', status: 'needs-review' });
     const auditOut = JSON.parse(runCli(['audit', 'L-003', '--verdict', 'pass', '--model', 'gemini-2.5-pro', '--json'], dir));
     assert.ok(auditOut.warnings.some((w) => w.includes('Co-merge reminder') && w.includes('L-002')));
+
+    // Verify same-family self-audit is hard-blocked on verdict=pass
+    addTask(dir, createTaskRecord({ id: 'L-SELF', title: 'Self audit', tier: 'T2', status: 'needs-review', allowedFiles: ['src/s.mjs'] }));
+    acquireClaim(ctx.gitCommonDir, {
+      taskId: 'L-SELF',
+      agent: 'deepseek',
+      ide: 'cli',
+      model: 'deepseek-chat',
+      tier: 'T2',
+      worktree: dir,
+      branch: 'main',
+      allowedFiles: ['src/s.mjs'],
+    });
+    assert.throws(() => runCli(['audit', 'L-SELF', '--verdict', 'pass', '--model', 'deepseek-reasoner'], dir), /Self-audit blocked/);
+    const overrideOut = JSON.parse(
+      runCli(['audit', 'L-SELF', '--verdict', 'pass', '--model', 'deepseek-reasoner', '--allow-same-family', '--json'], dir),
+    );
+    assert.equal(overrideOut.ok, true);
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });
   }

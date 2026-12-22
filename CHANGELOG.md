@@ -4,6 +4,16 @@ All notable changes to **Scaffolding (`harness`)** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.4.0] - 2026-12-23
+
+### Fixed & Hardened
+- **Hard-block same-family self-audits in `harness audit --verdict pass`:** Previously only printed a warning when builder and Tier 3 auditor shared the same model family, allowing a single agent session to self-approve its own work. Now throws an error unless `--allow-same-family` (or `--force`) is explicitly passed.
+- **Explicit `STOP` handoff cues:** Green `harness verify` and completed `harness audit` now print clear `STOP:` markers reminding agents not to wear multiple hats or chain multiple tasks in a single session.
+- **Cross-platform CI fixes (green across Ubuntu/Windows & Node 20/22):**
+  - Replaced `node --test test/*.test.mjs` with `node --test` in `package.json` for Windows Node 20 compatibility.
+  - Added `npm link` step in `.github/workflows/ci.yml` so `.githooks/pre-commit` finds `harness` on `PATH`.
+  - Canonicalized worktree paths with `fs.realpathSync.native` in `src/lib/worktree.mjs` and tests to handle Windows 8.3 short paths (`RUNNER~1` vs `runneradmin`).
+
 ## [1.3.0] - 2026-12-22
 
 ### Added & Fixed

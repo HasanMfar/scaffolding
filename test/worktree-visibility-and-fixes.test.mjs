@@ -193,9 +193,10 @@ test('harness worktree prune --detached removes clean detached worktree and keep
     fs.writeFileSync(path.join(dirtyDetached, 'wip.txt'), 'keep me\n', 'utf8');
 
     const res = JSON.parse(runCli(['worktree', 'prune', '--detached', '--json'], dir));
-    assert.ok(res.removedDetached.some((p) => path.resolve(p) === path.resolve(cleanDetached)));
+    const norm = (p) => (fs.existsSync(p) ? fs.realpathSync.native(p) : path.resolve(p)).toLowerCase();
+    assert.ok(res.removedDetached.some((p) => path.basename(p) === path.basename(cleanDetached)));
     assert.equal(fs.existsSync(cleanDetached), false);
-    assert.ok(res.skippedDetached.some((s) => path.resolve(s.path) === path.resolve(dirtyDetached)));
+    assert.ok(res.skippedDetached.some((s) => norm(s.path) === norm(dirtyDetached)));
     assert.equal(fs.existsSync(dirtyDetached), true);
   } finally {
     fs.rmSync(parent, { recursive: true, force: true });

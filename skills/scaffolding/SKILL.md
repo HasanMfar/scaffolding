@@ -75,6 +75,7 @@ Standard operating playbook for running multiple coding agents/IDEs in parallel 
 
 5. **Skeptical Tier 3 Audit (fresh session, different model family):**
    - Feed `.harness/packets/T-001.md` to a fresh session using a different model family than the builder.
+   - `harness audit --verdict pass` **hard-blocks** same-family self-audits. If no different model family is available, **STOP, warn the user, and ask for explicit permission** before passing `--allow-same-family` (never pass it autonomously).
    - Record verdict:
      ```powershell
      harness audit T-001 --verdict pass --model gemini-2.5-pro --notes "Verified raw diff and tests" --gotchas "None"

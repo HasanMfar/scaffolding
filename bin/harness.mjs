@@ -17,7 +17,7 @@ import { runAuditCommand } from '../src/commands/audit.mjs';
 import { runHooksCommand } from '../src/commands/hooks.mjs';
 import { runStatusCommand } from '../src/commands/status.mjs';
 
-const VERSION = '1.3.0';
+const VERSION = '1.4.0';
 
 function printMainHelp() {
   console.log(`harness v${VERSION} — Multi-Agent Coding Harness (Zero-Dependency, Windows-Native)
@@ -200,6 +200,7 @@ export function runCli(argv, { cwd = process.cwd() } = {}) {
             `Tier 3 Handoff: Open a FRESH session using a model family DIFFERENT from "${res.recommendedDifferentFamilyFrom}" and feed it ${res.packetPath}.`,
           );
         }
+        console.log(`STOP: Tier 2 complete for ${res.taskId}. Do NOT run \`harness audit\` or pick another task in this session.`);
       } else {
         console.error(`VERIFY FAILED for ${res.taskId} (attempt ${res.attempts}/${res.maxRetries})`);
         for (const f of res.failures) console.error(`  - ${f}`);

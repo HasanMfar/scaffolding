@@ -36,7 +36,14 @@ function saveRegistry(gitCommonDir, reg) {
 }
 
 function normalizeWorktreeKey(p) {
-  const resolved = path.resolve(p);
+  let resolved = path.resolve(p);
+  try {
+    if (fs.existsSync(resolved)) {
+      resolved = fs.realpathSync.native(resolved);
+    }
+  } catch {
+    // fallback to path.resolve if realpath fails
+  }
   return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
 }
 

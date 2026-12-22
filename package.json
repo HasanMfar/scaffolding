@@ -1,6 +1,6 @@
 {
   "name": "scaffolding",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Zero-dependency, Windows-native Multi-Agent Coding Harness CLI, rule sync, parallel worktree/claim store, and anti-slop verification gate.",
   "type": "module",
   "repository": {
@@ -25,9 +25,9 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "test": "node --test test/*.test.mjs",
+    "test": "node --test",
     "check-fast": "node ./bin/harness.mjs sync-rules --check && node --test test/init-and-rules.test.mjs",
-    "check-done": "node ./bin/harness.mjs sync-rules --check && node --test test/*.test.mjs"
+    "check-done": "node ./bin/harness.mjs sync-rules --check && node --test"
   },
   "keywords": [
     "scaffolding",

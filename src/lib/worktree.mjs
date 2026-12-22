@@ -336,3 +336,67 @@ export function removeWorktree(cwd, nameOrPath, { force = false } = {}) {
 
   return { removedPath: match.path, branch: match.branch };
 }
+
+export function pruneWorktrees(cwd, { removeDetached = false, force = false } = {}) {
+  const ctx = getRepoContext(cwd);
+  const gitPrune = runGit(['worktree', 'prune', '-v'], { cwd: ctx.repoRoot, allowFailure: true });
+  const liveWorktrees = listWorktrees(ctx.repoRoot);
+  const claims = listClaims(ctx.gitCommonDir);
+  const removedDetached = [];
+  const skippedDetached = [];
+
+  if (removeDetached) {
+    for (const wt of liveWorktrees.slice(1)) {
+      if (!wt.detached) continue;
+      const wtKey = normalizeWorktreeKey(wt.path);
+      const hasClaim = claims.some((c) => normalizeWorktreeKey(c.worktree) === wtKey);
+      if (hasClaim && !force) {
+        skippedDetached.push({ path: wt.path, reason: 'active claim' });
+        continue;
+      }
+      const st = runGit(['status', '--porcelain'], { cwd: wt.path, allowFailure: true });
+      const isDirty = st.ok && st.stdout.trim().length > 0;
+      if (isDirty && !force) {
+        skippedDetached.push({ path: wt.path, reason: 'dirty working tree' });
+        continue;
+      }
+      const rmArgs = force ? ['worktree', 'remove', '--force', wt.path] : ['worktree', 'remove', wt.path];
+      const rmRes = runGit(rmArgs, { cwd: ctx.repoRoot, allowFailure: true });
+      if (rmRes.ok) {
+        releaseSlot(ctx.gitCommonDir, wt.path);
+        removedDetached.push(wt.path);
+      } else {
+        skippedDetached.push({ path: wt.path, reason: rmRes.stderr || rmRes.stdout });
+      }
+    }
+  } else {
+    for (const wt of liveWorktrees.slice(1)) {
+      if (wt.detached) {
+        skippedDetached.push({ path: wt.path, reason: 'detached HEAD (pass --detached to remove clean ones)' });
+      }
+    }
+  }
+
+  // Prune dead slot entries from worktrees.json registry
+  const remainingLive = listWorktrees(ctx.repoRoot);
+  const liveKeys = new Set(remainingLive.map((w) => normalizeWorktreeKey(w.path)));
+  const prunedSlots = withWorktreeLock(ctx.gitCommonDir, () => {
+    const reg = loadRegistry(ctx.gitCommonDir);
+    const removed = [];
+    for (const key of Object.keys(reg.slots)) {
+      if (!liveKeys.has(key)) {
+        removed.push(reg.slots[key].path || key);
+        delete reg.slots[key];
+      }
+    }
+    if (removed.length > 0) saveRegistry(ctx.gitCommonDir, reg);
+    return removed;
+  });
+
+  return {
+    gitOutput: (gitPrune.stdout || gitPrune.stderr || '').trim(),
+    prunedSlots,
+    removedDetached,
+    skippedDetached,
+  };
+}

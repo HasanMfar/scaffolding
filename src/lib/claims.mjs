@@ -381,6 +381,20 @@ export function selectNextTask(
   });
 }
 
+export function updateClaimTarget(gitCommonDir, taskId, { worktree, branch } = {}) {
+  return withClaimsLock(gitCommonDir, () => {
+    const claimPath = getClaimPath(gitCommonDir, taskId);
+    if (!fs.existsSync(claimPath)) return null;
+    const claim = readJson(claimPath);
+    if (!claim) return null;
+    if (worktree) claim.worktree = toPosixPath(path.resolve(worktree));
+    if (branch) claim.branch = branch;
+    claim.heartbeat_at = formatUtcTimestamp();
+    atomicWriteFile(claimPath, JSON.stringify(claim, null, 2) + '\n');
+    return claim;
+  });
+}
+
 export function heartbeatClaim(gitCommonDir, taskId, { leaseTtlMinutes = null, now = new Date() } = {}) {
   return withClaimsLock(gitCommonDir, () => {
     const claimPath = getClaimPath(gitCommonDir, taskId);

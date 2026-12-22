@@ -1,13 +1,15 @@
 import { asList, formatUtcTimestamp, parseArgs, writeJson } from '../lib/fs-utils.mjs';
-import { getRepoContext } from '../lib/git.mjs';
+import { getRepoContext, listWorktrees } from '../lib/git.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import {
   createTaskRecord,
   emitTaskEvent,
   findTask,
+  findTaskPacketAndWorktree,
   getTasksPath,
   loadEffectiveTasksDoc,
   loadTasksDoc,
+  readPendingEventsAcrossWorktrees,
   validateAppendOnlyTransition,
 } from '../lib/tasks.mjs';
 import {
@@ -19,9 +21,11 @@ import {
   selectNextTask,
   unlockClaim,
   updateClaimStatus,
+  updateClaimTarget,
 } from '../lib/claims.mjs';
+import { addWorktree } from '../lib/worktree.mjs';
 
-const BOOLEAN_FLAGS = new Set(['json', 'direct', 'force', 'no-event', 'claim']);
+const BOOLEAN_FLAGS = new Set(['json', 'direct', 'force', 'no-event', 'claim', 'worktree']);
 
 export function runTaskCommand(argv, { cwd = process.cwd() } = {}) {
   const [sub, ...rest] = argv;
@@ -158,10 +162,13 @@ function cmdList(ctx, flags) {
 }
 
 function cmdNext(ctx, cfg, flags) {
-  const doc = loadEffectiveTasksDoc(ctx.repoRoot);
+  const worktrees = listWorktrees(ctx.repoRoot);
+  const events = readPendingEventsAcrossWorktrees(worktrees);
+  const doc = loadEffectiveTasksDoc(ctx.repoRoot, { worktrees });
   const tier = flags.tier || 'T2';
   const ttl = flags.ttl !== undefined ? Number(flags.ttl) : cfg.leaseTtlMinutes;
   const shouldClaim = Boolean(flags.claim);
+  const shouldCreateWorktree = Boolean(flags.worktree) && shouldClaim && tier !== 'T3';
 
   const res = selectNextTask(ctx.gitCommonDir, doc.tasks, {
     tier,
@@ -176,9 +183,29 @@ function cmdNext(ctx, cfg, flags) {
     leaseTtlMinutes: ttl,
   });
 
+  let createdWorktree = null;
+  if (shouldCreateWorktree && res.task) {
+    try {
+      createdWorktree = addWorktree(ctx.repoRoot, {
+        name: res.task.id,
+        taskId: res.task.id,
+        allowCrossFs: Boolean(flags['allow-cross-fs']),
+      });
+      res.claim =
+        updateClaimTarget(ctx.gitCommonDir, res.task.id, {
+          worktree: createdWorktree.worktreePath,
+          branch: createdWorktree.branch,
+        }) || res.claim;
+    } catch (err) {
+      unlockClaim(ctx.gitCommonDir, res.task.id, { force: true });
+      throw err;
+    }
+  }
+
   let eventRel = null;
   if (shouldClaim && res.task && tier !== 'T3' && !flags['no-event'] && res.task.status !== 'in-progress') {
-    const ev = emitTaskEvent(ctx.repoRoot, {
+    const eventRoot = createdWorktree ? createdWorktree.worktreePath : ctx.repoRoot;
+    const ev = emitTaskEvent(eventRoot, {
       type: 'status_change',
       task_id: res.task.id,
       status: 'in-progress',
@@ -189,6 +216,22 @@ function cmdNext(ctx, cfg, flags) {
     eventRel = ev.relPath;
   }
 
+  const location = res.task
+    ? findTaskPacketAndWorktree(res.task.id, {
+        worktrees: createdWorktree ? [...worktrees, { path: createdWorktree.worktreePath }] : worktrees,
+        claim: res.claim,
+        events,
+      })
+    : null;
+
+  const warnings = [];
+  if (shouldClaim && res.task && tier === 'T2' && !createdWorktree && !ctx.isLinkedWorktree) {
+    warnings.push(
+      `Claimed ${res.task.id} on the main worktree (${ctx.repoRoot}). ` +
+        `If you plan to work in a separate worktree, run \`harness task next --tier T2 --claim --worktree\` instead (or \`harness verify\` will reject cross-worktree execution).`,
+    );
+  }
+
   if (flags.json) {
     console.log(
       JSON.stringify(
@@ -196,9 +239,13 @@ function cmdNext(ctx, cfg, flags) {
           tier,
           task: res.task,
           claim: res.claim,
+          worktree: createdWorktree ? createdWorktree.worktreePath : location ? location.worktree : null,
+          createdWorktree,
+          packetPath: location ? location.packetPath : null,
           reapedCount: res.reaped.length,
           skipped: res.skipped,
           event: eventRel,
+          warnings,
         },
         null,
         2,
@@ -207,6 +254,7 @@ function cmdNext(ctx, cfg, flags) {
     return 0;
   }
 
+  for (const w of warnings) console.warn(`WARN: ${w}`);
   if (res.reaped.length > 0) {
     console.log(`Reaped ${res.reaped.length} expired lease(s): ${res.reaped.map((r) => r.task_id).join(', ')}`);
   }
@@ -225,11 +273,24 @@ function cmdNext(ctx, cfg, flags) {
     const who = tier === 'T3' && res.claim.auditor ? res.claim.auditor : res.claim;
     console.log(`Picked and claimed ${res.task.id} (${tier}) — ${res.task.title}`);
     console.log(`Agent: ${who.agent}/${who.ide} (model=${who.model}) | Branch: ${who.branch} | Expires: ${who.expires_at}`);
+    if (createdWorktree) {
+      console.log(`Worktree created: ${createdWorktree.worktreePath} (PORT=${createdWorktree.slot.port})`);
+      console.log(`Next: cd "${createdWorktree.worktreePath}"`);
+    } else if (tier === 'T3' && location) {
+      if (location.worktree) console.log(`Task worktree: ${location.worktree}`);
+      if (location.packetPath) console.log(`Audit packet: ${location.packetPath}`);
+    }
     if (eventRel) console.log(`Emitted status event: ${eventRel}`);
   } else {
     console.log(`Next ready task for ${tier}: ${res.task.id} — ${res.task.title}`);
     console.log(`Allowed files: ${(res.task.allowed_files || []).join(', ') || '(none)'}`);
-    console.log(`Run \`harness task next --tier ${tier} --claim\` or \`harness task claim ${res.task.id}\` to claim it.`);
+    if (tier === 'T3' && location) {
+      if (location.worktree) console.log(`Task worktree: ${location.worktree}`);
+      if (location.packetPath) console.log(`Audit packet: ${location.packetPath}`);
+    }
+    console.log(
+      `Run \`harness task next --tier ${tier} --claim${tier === 'T2' ? ' --worktree' : ''}\` or \`harness task claim ${res.task.id}\` to claim it.`,
+    );
   }
   return 0;
 }
@@ -323,6 +384,12 @@ function cmdClaim(ctx, cfg, positional, flags) {
   if (flags.json) {
     console.log(JSON.stringify({ claim, reapedCount: reaped.length, event: eventRel }, null, 2));
   } else {
+    if (requestedTier === 'T2' && !ctx.isLinkedWorktree) {
+      console.warn(
+        `WARN: Claimed ${id} on the main worktree (${ctx.repoRoot}). ` +
+          `Prefer creating an isolated worktree first or using \`harness task next --tier T2 --claim --worktree\`.`,
+      );
+    }
     if (reaped.length > 0) {
       console.log(`Reaped ${reaped.length} expired lease(s): ${reaped.map((r) => r.task_id).join(', ')}`);
     }
@@ -438,7 +505,7 @@ function printTaskHelp() {
 Subcommands:
   add <id> --title "..." [options]   Add a bounded task (append-only)
   list [--status ...] [--tier ...]   List tasks with live parallel claims
-  next --tier <T1|T2|T3> [--claim]   Pick next ready unclaimed task (optional atomic claim)
+  next --tier <T1|T2|T3> [--claim] [--worktree]  Pick next ready unclaimed task (optional atomic claim/worktree)
   show <id>                          Show full task contract & claim details
   claim <id> [options]               Atomically claim task (blocks duplicates & file overlaps)
   heartbeat <id> [--ttl <min>]       Renew active claim lease

@@ -157,9 +157,11 @@ export function findTask(doc, taskId) {
  * Returns the effective view of tasks.json with any pending `.harness/events/*.json` overlaid in memory.
  * This lets feature branches see their own emitted events immediately without mutating tasks.json directly.
  */
-export function loadEffectiveTasksDoc(repoRoot) {
+export function loadEffectiveTasksDoc(repoRoot, { worktrees = null } = {}) {
   const baseDoc = loadTasksDoc(repoRoot);
-  const events = readPendingEvents(repoRoot);
+  const events = worktrees
+    ? readPendingEventsAcrossWorktrees(worktrees)
+    : readPendingEvents(repoRoot);
   if (events.length === 0) return baseDoc;
   const { nextDoc } = applyEventsToDoc(baseDoc, events);
   return nextDoc;
@@ -178,10 +180,69 @@ export function readPendingEvents(repoRoot) {
     const abs = path.join(dir, filename);
     const parsed = readJson(abs);
     if (parsed) {
-      events.push({ filename, absPath: abs, data: parsed });
+      events.push({ filename, absPath: abs, worktree: path.resolve(repoRoot), data: parsed });
     }
   }
   return sortEventItems(events);
+}
+
+/**
+ * Aggregates pending `.harness/events/*.json` across all provided Git worktrees.
+ * Deduplicates by event_id/filename so merged fragments present in both main and
+ * a linked worktree are only applied once, while preserving source worktree metadata.
+ */
+export function readPendingEventsAcrossWorktrees(worktrees = []) {
+  const seen = new Set();
+  const events = [];
+  for (const wt of worktrees) {
+    const wtPath = typeof wt === 'string' ? wt : wt && wt.path;
+    if (!wtPath || !fs.existsSync(wtPath)) continue;
+    for (const item of readPendingEvents(wtPath)) {
+      const dedupeKey = (item.data && item.data.event_id) || item.filename;
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      events.push(item);
+    }
+  }
+  return sortEventItems(events);
+}
+
+/**
+ * Finds the best worktree path and packet path for a task by checking the task's
+ * active claim, event source worktrees, and all live worktrees.
+ */
+export function findTaskPacketAndWorktree(taskId, { worktrees = [], claim = null, events = [] } = {}) {
+  const safeId = String(taskId).replace(/[^a-zA-Z0-9_-]/g, '_');
+  const packetRel = toPosixPath(path.join('.harness', 'packets', `${safeId}.md`));
+  const candidates = [];
+  const pushUnique = (p) => {
+    if (!p) return;
+    const resolved = path.resolve(p);
+    const key = process.platform === 'win32' ? resolved.toLowerCase() : resolved;
+    if (!candidates.some((c) => (process.platform === 'win32' ? c.toLowerCase() : c) === key)) {
+      candidates.push(resolved);
+    }
+  };
+
+  if (claim && claim.worktree) pushUnique(claim.worktree);
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i];
+    if (ev.data && ev.data.task_id === taskId && ev.worktree) {
+      pushUnique(ev.worktree);
+    }
+  }
+  for (const wt of worktrees) {
+    pushUnique(typeof wt === 'string' ? wt : wt && wt.path);
+  }
+
+  for (const wtPath of candidates) {
+    const packetAbs = path.join(wtPath, packetRel);
+    if (fs.existsSync(packetAbs)) {
+      return { worktree: wtPath, packetPath: packetAbs, packetRel };
+    }
+  }
+
+  return { worktree: candidates[0] || null, packetPath: null, packetRel };
 }
 
 export function emitTaskEvent(repoRoot, eventPayload) {
@@ -302,6 +363,7 @@ export function applyEventsToDoc(baseDoc, events) {
       if (ev.stash_ref !== undefined) task.stash_ref = ev.stash_ref;
       if (ev.verified_at !== undefined) task.verified_at = ev.verified_at;
       if (ev.auditor_model !== undefined) task.auditor_model = ev.auditor_model;
+      if (ev.audited_at !== undefined) task.audited_at = ev.audited_at;
       if (ev.audit_notes !== undefined) task.audit_notes = ev.audit_notes;
       if (ev.high_risk_approved_by !== undefined) task.high_risk_approved_by = ev.high_risk_approved_by;
       if (ev.status !== 'blocked') {

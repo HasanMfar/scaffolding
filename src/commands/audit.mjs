@@ -1,5 +1,5 @@
 import { formatUtcTimestamp, matchesAnyGlob, parseArgs } from '../lib/fs-utils.mjs';
-import { getRepoContext, inspectChanges, resolveCompareBase } from '../lib/git.mjs';
+import { getRepoContext, inspectChanges, listWorktrees, resolveCompareBase } from '../lib/git.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import {
   emitHistoryFragment,
@@ -28,7 +28,8 @@ export function runAuditCommand(argv, { cwd = process.cwd() } = {}) {
 
   const ctx = getRepoContext(cwd);
   const cfg = loadConfig(ctx.repoRoot);
-  const doc = loadEffectiveTasksDoc(ctx.repoRoot);
+  const worktrees = listWorktrees(ctx.repoRoot);
+  const doc = loadEffectiveTasksDoc(ctx.repoRoot, { worktrees });
   const task = findTask(doc, taskId);
   if (!task) throw new Error(`Task "${taskId}" not found.`);
 

@@ -34,17 +34,22 @@ Standard operating playbook for running multiple coding agents/IDEs in parallel 
        --invariant "Burst requests over limit return 429 deterministically" `
        --criteria "Unit tests pass; diff <= 150 lines"
      ```
+   - **Data / generated-asset tasks:** Always pass a custom `--diff-budget <N>` (e.g. `--diff-budget 2000`) when a task intentionally modifies generated files (`sprites.js`, `vocab.js`, `content_fa.json`, lockfiles, etc.) so `harness verify` does not fail on the default 150-line budget.
 
 3. **Isolate & Auto-Pick or Claim in Tier 2 (fresh session per task):**
    ```powershell
-   harness task next --tier T2 --claim --agent cursor --ide cursor --model claude-sonnet-4
-   # Or inspect first, then create worktree + claim a specific ID:
+   # Recommended: atomically pick, claim, AND create the isolated worktree in one command
+   harness task next --tier T2 --claim --worktree --agent cursor --ide cursor --model claude-sonnet-4
+   cd ..\repo-T-001
+
+   # Or create the worktree first, cd into it, then claim a specific ID:
    harness worktree add T-001
    cd ..\repo-T-001
    harness task claim T-001 --agent cursor --ide cursor --model claude-sonnet-4
    ```
+   - **Do NOT claim a T2 task on `main` and then edit in a separate worktree** — `harness verify` enforces that the active claim matches the current worktree path. Use `--worktree` on `task next` so the claim locks onto the new worktree automatically.
    - `harness task next --tier <T1|T2|T3> --claim` automatically selects the next ready task (unclaimed, dependencies `done`, no overlapping `allowed_files`) and atomically locks it in `<git-common-dir>/harness/claims/` so the user only chooses the tier.
-   - For `T3`, `harness task next --tier T3 --claim` picks the next task in `needs-review` and records an auditor slot without clobbering the builder's file lock.
+   - For `T3`, `harness task next --tier T3 --claim` scans `.harness/events/` across **all** worktrees, picks the next `needs-review` task, prints its exact worktree & `.harness/packets/<task-id>.md` path, and records an auditor lease without clobbering the builder's file lock.
    - Duplicate claims and overlapping `allowed_files` across parallel agents are automatically blocked.
    - Each worktree gets a deterministic slot + port offset in `.env.worktree` and `.harness.worktree.json`, plus `.worktreeinclude` files (e.g. `.env`).
 
@@ -64,6 +69,7 @@ Standard operating playbook for running multiple coding agents/IDEs in parallel 
      - Secret scanner & locked acceptance tests (blocks `.skip`)
      - Deterministic `check-done` suite
      - **2–3 Retry Circuit Breaker:** after `maxRetries` failed runs, auto-stashes/reverts changes, saves raw logs to `.harness/logs/`, marks task `blocked`, and escalates to T1.
+   - **RED LINE:** A Tier 2 task is **NOT complete** until you run `harness verify <task-id>` **inside that task's worktree** and see `VERIFY PASSED` (`status="needs-review"`). Never stop after writing code without passing the gate.
    - When green, emits a conflict-free `needs-review` event and writes `.harness/packets/T-001.md`.
 
 5. **Skeptical Tier 3 Audit (fresh session, different model family):**
@@ -80,10 +86,12 @@ Standard operating playbook for running multiple coding agents/IDEs in parallel 
      ```powershell
      harness sync-state
      ```
-   - When a milestone finishes, archive its history to keep active context lean:
+   - When a milestone finishes, archive its history to keep active context lean and prune stale worktrees:
      ```powershell
      harness sync-state --archive M1
+     harness worktree prune --detached
      ```
+   - Pre-commit hooks automatically allow staged high-risk files if they belong to a task with a passing Tier 3 audit (`status="done"` with `auditor_model`/`audited_at`).
 
 7. **Promote Recurring Mistakes into Repo Skills:**
    ```powershell

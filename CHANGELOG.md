@@ -4,6 +4,16 @@ All notable changes to **Scaffolding (`harness`)** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-22
+
+### Fixed & Added
+- **Cross-worktree event aggregation (T3 blindness fix):** `harness task next --tier T3`, `harness status`, and `harness audit` now scan `.harness/events/` across all live Git worktrees (deduplicated by `event_id`). `task next --tier T3` returns the exact task `worktree` and `.harness/packets/<task-id>.md` path.
+- **Atomic `--worktree` flag on `harness task next --tier T2 --claim --worktree`:** Picks the task, creates its isolated worktree, retargets the live claim to that worktree path & branch, and emits the `in-progress` event inside the new worktree (rolling back the claim if worktree creation fails). Claiming a T2 task on `main` without `--worktree` now emits a warning.
+- **Real worktree visibility in `harness status`:** Reports aggregate task counts across all worktrees plus per-worktree dirty file count, latest event status, and exact directory path.
+- **Pre-commit high-risk allowance after Tier 3 `audit pass`:** Staged high-risk files covered by a task's `allowed_files` with a passing Tier 3 audit (`status="done"` + `auditor_model`/`audited_at`, including events across worktrees) are now allowed without `HARNESS_ALLOW_HIGH_RISK=1`.
+- **`harness worktree prune [--detached] [--force]`:** Prunes stale Git worktree entries, cleans dead slot records from `worktrees.json`, reports detached HEAD worktrees, and optionally removes clean unclaimed detached worktrees.
+- **Skill & Prompt hardening (`SKILL.md` / `tier-prompts.md`):** Added the red-line rule requiring `VERIFY PASSED -> status="needs-review"` inside the task's worktree before T2 finishes, plus `--diff-budget <N>` guidance for data/generated-asset tasks.
+
 ## [1.1.0] - 2026-12-20
 
 ### Added

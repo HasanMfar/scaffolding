@@ -1,17 +1,18 @@
 import { parseArgs } from '../lib/fs-utils.mjs';
-import { addWorktree, listWorktreesWithMeta, removeWorktree } from '../lib/worktree.mjs';
+import { addWorktree, listWorktreesWithMeta, pruneWorktrees, removeWorktree } from '../lib/worktree.mjs';
 
-const BOOLEAN_FLAGS = new Set(['json', 'force', 'allow-cross-fs']);
+const BOOLEAN_FLAGS = new Set(['json', 'force', 'allow-cross-fs', 'detached']);
 
 export function runWorktreeCommand(argv, { cwd = process.cwd() } = {}) {
   const [sub, ...rest] = argv;
   if (!sub || sub === '--help' || sub === '-h') {
-    console.log(`Usage: harness worktree <add|list|remove>
+    console.log(`Usage: harness worktree <add|list|remove|prune>
 
 Subcommands:
   add <name-or-task-id> [--branch <br>] [--base <ref>] [--dir <path>] [--allow-cross-fs]
   list [--json]
-  remove <name-or-path> [--force]`);
+  remove <name-or-path> [--force]
+  prune [--detached] [--force] [--json]`);
     return 0;
   }
 
@@ -66,5 +67,24 @@ Subcommands:
     return 0;
   }
 
-  throw new Error(`Unknown worktree subcommand "${sub}". Use add, list, or remove.`);
+  if (sub === 'prune') {
+    const res = pruneWorktrees(cwd, {
+      removeDetached: Boolean(flags.detached),
+      force: Boolean(flags.force),
+    });
+    if (flags.json) {
+      console.log(JSON.stringify(res, null, 2));
+    } else {
+      console.log(
+        `Pruned worktrees: ${res.prunedSlots.length} stale slot(s), ${res.removedDetached.length} detached worktree(s) removed.`,
+      );
+      if (res.gitOutput) console.log(res.gitOutput);
+      for (const s of res.skippedDetached) {
+        console.log(`  Skipped detached: ${s.path} (${s.reason})`);
+      }
+    }
+    return 0;
+  }
+
+  throw new Error(`Unknown worktree subcommand "${sub}". Use add, list, remove, or prune.`);
 }

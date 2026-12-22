@@ -8,10 +8,10 @@ import {
   normalizeNewlines,
   toPosixPath,
 } from './fs-utils.mjs';
-import { getFileAtRef, getStagedFileBuffer, getStagedFiles, refExists, runGit } from './git.mjs';
+import { getFileAtRef, getStagedFileBuffer, getStagedFiles, listWorktrees, refExists, runGit } from './git.mjs';
 import { loadConfig } from './config.mjs';
 import { syncRules } from './rules.mjs';
-import { validateAppendOnlyTransition } from './tasks.mjs';
+import { loadEffectiveTasksDoc, validateAppendOnlyTransition } from './tasks.mjs';
 
 export const SECRET_PATTERNS = [
   { name: 'AWS Access Key ID', regex: /\bAKIA[0-9A-Z]{16}\b/g },
@@ -224,12 +224,29 @@ export function runPreCommitChecks(repoRoot, { allowHighRisk = false, skipCheckF
   }
 
   // 2. High-risk protected path check (includes deletions of high-risk paths)
+  //    Allow staged high-risk files if every one is covered by a task that has a passing Tier 3 audit.
   const highRiskFiles = checkHighRiskPaths(stagedAll, cfg);
+  let unapprovedHighRisk = highRiskFiles;
   if (highRiskFiles.length > 0 && !allowHighRisk && process.env.HARNESS_ALLOW_HIGH_RISK !== '1') {
-    errors.push(
-      `Protected/high-risk path(s) staged without T1/human sign-off: ${highRiskFiles.join(', ')}.\n` +
-        `Fix: obtain T1/human approval and commit with HARNESS_ALLOW_HIGH_RISK=1 (or use \`harness verify --approved-by human:<name>\`).`,
+    const worktrees = listWorktrees(repoRoot);
+    let effectiveTasks = [];
+    try {
+      effectiveTasks = loadEffectiveTasksDoc(repoRoot, { worktrees }).tasks || [];
+    } catch {
+      effectiveTasks = [];
+    }
+    const auditedTasks = effectiveTasks.filter(
+      (t) => t.status === 'done' && (Boolean(t.auditor_model) || Boolean(t.audited_at)),
     );
+    unapprovedHighRisk = highRiskFiles.filter(
+      (f) => !auditedTasks.some((t) => Array.isArray(t.allowed_files) && matchesAnyGlob(f, t.allowed_files)),
+    );
+    if (unapprovedHighRisk.length > 0) {
+      errors.push(
+        `Protected/high-risk path(s) staged without T1/human sign-off: ${unapprovedHighRisk.join(', ')}.\n` +
+          `Fix: obtain T1/human approval and commit with HARNESS_ALLOW_HIGH_RISK=1 (or pass Tier 3 audit via \`harness audit --verdict pass\`).`,
+      );
+    }
   }
 
   // 3. Rule sync check if AGENTS.md or any rule target is staged

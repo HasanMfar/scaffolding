@@ -17,7 +17,7 @@ Standard operating playbook for running multiple coding agents/IDEs in parallel 
 
 > **Single-Session Override Rule:** Default behavior strictly requires a fresh session per task and tier switch (with a different model family for T3). Only if the **user explicitly insists** on running everything in one session:
 > 1. Warn the user about context degradation and weaker self-audit skepticism, and confirm they want to proceed.
-> 2. Still run the full deterministic CLI gates (`harness task add` → `harness verify <id>` → `harness audit <id> --verdict pass --allow-same-family`). Never silently skip `verify` or self-approve without user permission.
+> 2. Still run the full deterministic CLI gates (`harness task add` → `harness verify <id>` → `harness audit <id> --verdict pass --approved-by human:<name>`). Never silently skip `verify` or self-approve without user permission.
 
 ## 2. Standard Execution Loop
 
@@ -79,7 +79,7 @@ Standard operating playbook for running multiple coding agents/IDEs in parallel 
 
 5. **Skeptical Tier 3 Audit (fresh session, different model family):**
    - Feed `.harness/packets/T-001.md` to a fresh session using a different model family than the builder.
-   - `harness audit --verdict pass` **hard-blocks** same-family self-audits. If no different model family is available, **STOP, warn the user, and ask for explicit permission** before passing `--allow-same-family` (never pass it autonomously).
+   - `harness audit --verdict pass` **hard-blocks** same-family self-audits. If no different model family is available, **STOP, warn the user, and ask for explicit permission** before passing `--approved-by human:<name>` (never pass it autonomously; the approver is recorded in `HISTORY.md`).
    - Record verdict:
      ```powershell
      harness audit T-001 --verdict pass --model gemini-2.5-pro --notes "Verified raw diff and tests" --gotchas "None"

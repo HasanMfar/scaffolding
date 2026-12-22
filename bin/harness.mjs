@@ -17,7 +17,22 @@ import { runAuditCommand } from '../src/commands/audit.mjs';
 import { runHooksCommand } from '../src/commands/hooks.mjs';
 import { runStatusCommand } from '../src/commands/status.mjs';
 
-const VERSION = '1.4.0';
+const VERSION = '1.5.0';
+
+const COMMAND_USAGE = {
+  init: 'harness init [--name <name>] [--base-branch <branch>] [--force] [--skip-hooks] [--json]',
+  status: 'harness status [--json]',
+  'sync-rules': 'harness sync-rules [--check] [--json]',
+  'sync-state': 'harness sync-state [--archive <milestone>] [--keep-fragments] [--json]',
+  'check-fast': 'harness check-fast',
+  'check-done': 'harness check-done',
+  verify:
+    'harness verify <task-id> [--base <ref>] [--approved-by T1|human:<name>] [--skip-commands] [--no-circuit-breaker] [--reverify] [--json]',
+  audit:
+    'harness audit <task-id> --verdict pass|fail --model <auditor-model> [--notes "..."] [--gotchas "..."] [--escalate T1|T2] [--approved-by human:<name>] [--json]',
+  'promote-skill':
+    'harness promote-skill <slug> [--title "..."] [--mistake "..."] [--root-cause "..."] [--rule "..."] [--step "..."] [--json]',
+};
 
 function printMainHelp() {
   console.log(`harness v${VERSION} — Multi-Agent Coding Harness (Zero-Dependency, Windows-Native)
@@ -56,6 +71,10 @@ export function runCli(argv, { cwd = process.cwd() } = {}) {
   }
   if (cmd === '--version' || cmd === '-v') {
     console.log(VERSION);
+    return 0;
+  }
+  if (COMMAND_USAGE[cmd] && (rest.includes('--help') || rest.includes('-h'))) {
+    console.log(`Usage: ${COMMAND_USAGE[cmd]}`);
     return 0;
   }
 

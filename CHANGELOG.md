@@ -4,6 +4,15 @@ All notable changes to **Scaffolding (`harness`)** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.5.0] - 2026-12-23
+
+### Changed
+- **Same-family audits now need a named human approver:** `harness audit --verdict pass` accepts a same-family audit only with `--approved-by human:<name>`, and records the approver in `HISTORY.md`. `--allow-same-family` and `--force` no longer bypass the block.
+
+### Fixed
+- `--help` / `-h` now prints usage (without running anything) for `init`, `status`, `sync-rules`, `sync-state`, `check-fast`, `check-done`, `verify`, `audit`, and `promote-skill`.
+- Added `.gitattributes` (`* text=auto eol=lf`) to stop LF/CRLF warnings and keep line endings consistent across Windows/Linux worktrees.
+
 ## [1.4.0] - 2026-12-23
 
 ### Fixed & Hardened

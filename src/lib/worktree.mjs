@@ -19,7 +19,7 @@ import {
   runGit,
 } from './git.mjs';
 import { loadConfig } from './config.mjs';
-import { listClaims } from './claims.mjs';
+import { getClaim, listClaims, updateClaimTarget } from './claims.mjs';
 
 export function getWorktreeRegistryPath(gitCommonDir) {
   return path.join(gitCommonDir, 'harness', 'worktrees.json');
@@ -225,11 +225,26 @@ export function addWorktree(
   ];
   atomicWriteFile(path.join(resolvedTarget, '.env.worktree'), envWorktreeLines.join('\n'));
 
+  // If this task already had a claim stuck on the main worktree, retarget it to the new linked worktree automatically.
+  let retargetedClaim = false;
+  const resolvedTaskId = taskId || name;
+  if (resolvedTaskId) {
+    const existingClaim = getClaim(ctx.gitCommonDir, resolvedTaskId);
+    if (existingClaim && normalizeWorktreeKey(existingClaim.worktree) === normalizeWorktreeKey(ctx.mainWorktree)) {
+      updateClaimTarget(ctx.gitCommonDir, resolvedTaskId, {
+        worktree: resolvedTarget,
+        branch: branchName,
+      });
+      retargetedClaim = true;
+    }
+  }
+
   return {
     worktreePath: resolvedTarget,
     branch: branchName,
     slot: slotInfo,
     includes: includeResult,
+    retargetedClaim,
   };
 }
 

@@ -334,6 +334,8 @@ export function applyEventsToDoc(baseDoc, events) {
         acceptance_tests: (ev.task.acceptance_tests || []).map(toPosixPath),
         invariants: ev.task.invariants || [],
         acceptance_criteria: ev.task.acceptance_criteria || [],
+        ...(Array.isArray(ev.task.check_cmds) && ev.task.check_cmds.length ? { check_cmds: ev.task.check_cmds } : {}),
+        ...(Array.isArray(ev.task.co_merge) && ev.task.co_merge.length ? { co_merge: ev.task.co_merge } : {}),
         ...(ev.task.diff_budget ? { diff_budget: ev.task.diff_budget } : {}),
         ...(ev.task.high_risk_approved_by ? { high_risk_approved_by: ev.task.high_risk_approved_by } : {}),
         notes: ev.task.notes || [],
@@ -571,6 +573,8 @@ export function createTaskRecord({
   acceptanceTests = [],
   invariants = [],
   acceptanceCriteria = [],
+  checkCmds = [],
+  coMerge = [],
   diffBudget = null,
   highRiskApprovedBy = null,
 }) {
@@ -599,6 +603,12 @@ export function createTaskRecord({
     created_at: now,
     updated_at: now,
   };
+  if (Array.isArray(checkCmds) && checkCmds.length > 0) {
+    record.check_cmds = checkCmds.map((c) => String(c).trim()).filter(Boolean);
+  }
+  if (Array.isArray(coMerge) && coMerge.length > 0) {
+    record.co_merge = coMerge.map((c) => String(c).trim()).filter(Boolean);
+  }
   if (diffBudget !== null && diffBudget !== undefined) {
     const parsedBudget = Number(diffBudget);
     if (!Number.isFinite(parsedBudget) || parsedBudget <= 0 || !Number.isInteger(parsedBudget)) {

@@ -1,4 +1,4 @@
-import { asList, formatUtcTimestamp, parseArgs, writeJson } from '../lib/fs-utils.mjs';
+import { asList, formatUtcTimestamp, getModelFamily, parseArgs, writeJson } from '../lib/fs-utils.mjs';
 import { getRepoContext, listWorktrees } from '../lib/git.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import {
@@ -87,6 +87,12 @@ function cmdAdd(ctx, cfg, positional, flags) {
       : flags.criteria
         ? [String(flags.criteria)]
         : [],
+    checkCmds: Array.isArray(flags['check-cmd'])
+      ? flags['check-cmd']
+      : flags['check-cmd']
+        ? [String(flags['check-cmd'])]
+        : [],
+    coMerge: asList(flags['co-merge']),
     diffBudget: flags['diff-budget'] !== undefined ? flags['diff-budget'] : null,
     highRiskApprovedBy: flags['approved-by'] || null,
   });
@@ -154,9 +160,10 @@ function cmdList(ctx, flags) {
 
   for (const t of enriched) {
     const claimStr = t.active_claim
-      ? ` [CLAIMED by ${t.active_claim.agent}/${t.active_claim.ide} on ${t.active_claim.branch}]`
+      ? ` [CLAIMED by ${t.active_claim.agent}/${t.active_claim.ide} family=${getModelFamily(t.active_claim.model)} on ${t.active_claim.branch}]`
       : '';
-    console.log(`${t.id} | ${t.tier} | ${t.status.padEnd(12)} | ${t.milestone || '-'} | ${t.title}${claimStr}`);
+    const coMergeStr = Array.isArray(t.co_merge) && t.co_merge.length ? ` [co-merge: ${t.co_merge.join(',')}]` : '';
+    console.log(`${t.id} | ${t.tier} | ${t.status.padEnd(12)} | ${t.milestone || '-'} | ${t.title}${claimStr}${coMergeStr}`);
   }
   return 0;
 }
@@ -229,6 +236,12 @@ function cmdNext(ctx, cfg, flags) {
     warnings.push(
       `Claimed ${res.task.id} on the main worktree (${ctx.repoRoot}). ` +
         `If you plan to work in a separate worktree, run \`harness task next --tier T2 --claim --worktree\` instead (or \`harness verify\` will reject cross-worktree execution).`,
+    );
+  }
+  if (res.sameFamilyWarning) {
+    warnings.push(
+      `Cross-model-family advisory: only same-family task available (${res.task.id}: builder family="${res.builderFamily}", auditor family="${res.auditorFamily}"). ` +
+        `Consider running Tier 3 with a different model family.`,
     );
   }
 
@@ -314,6 +327,12 @@ function cmdShow(ctx, positional, flags) {
   console.log(`Allowed files: ${(task.allowed_files || []).join(', ') || '(none)'}`);
   console.log(`Out-of-bounds: ${(task.out_of_bounds || []).join(', ') || '(none)'}`);
   console.log(`Acceptance tests: ${(task.acceptance_tests || []).join(', ') || '(none)'}`);
+  if (task.check_cmds && task.check_cmds.length) {
+    console.log(`Task check commands: ${task.check_cmds.join(' ; ')}`);
+  }
+  if (task.co_merge && task.co_merge.length) {
+    console.log(`Co-merge with: ${task.co_merge.join(', ')}`);
+  }
   if (task.invariants && task.invariants.length) {
     console.log('Invariants:');
     for (const inv of task.invariants) console.log(`  - ${inv}`);

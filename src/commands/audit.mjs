@@ -52,6 +52,18 @@ export function runAuditCommand(argv, { cwd = process.cwd() } = {}) {
         `Using a different model family for Tier 3 auditing is recommended.`,
     );
   }
+  if (Array.isArray(task.co_merge) && task.co_merge.length > 0) {
+    const pendingPartners = task.co_merge.filter((pid) => {
+      const p = findTask(doc, pid);
+      return !p || p.status !== 'done';
+    });
+    if (pendingPartners.length > 0) {
+      warnings.push(
+        `Co-merge reminder: ${taskId} declares co_merge with [${task.co_merge.join(', ')}] ` +
+          `(pending: ${pendingPartners.join(', ')}). Merge these branches together into ${cfg.baseBranch}.`,
+      );
+    }
+  }
 
   if (verdict === 'pass') {
     const compareBase = resolveCompareBase(ctx.repoRoot, { baseBranch: cfg.baseBranch });

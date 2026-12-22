@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseArgs } from '../lib/fs-utils.mjs';
+import { getModelFamily, parseArgs } from '../lib/fs-utils.mjs';
 import { getRepoContext, listWorktrees, runGit } from '../lib/git.mjs';
 import { loadConfig } from '../lib/config.mjs';
 import { listClaims, reapStaleClaims } from '../lib/claims.mjs';
@@ -94,9 +94,24 @@ export function runStatusCommand(argv, { cwd = process.cwd() } = {}) {
   } else {
     for (const c of claims) {
       console.log(
-        `  - ${c.task_id} [${c.tier}/${c.status}] agent=${c.agent} ide=${c.ide} model=${c.model} branch=${c.branch} attempts=${c.attempts} expires=${c.expires_at}`,
+        `  - ${c.task_id} [${c.tier}/${c.status}] agent=${c.agent} ide=${c.ide} model=${c.model} family=${getModelFamily(c.model)} branch=${c.branch} attempts=${c.attempts} expires=${c.expires_at}`,
       );
     }
+  }
+  const coMergeWarnings = [];
+  for (const t of doc.tasks) {
+    if (!Array.isArray(t.co_merge) || t.co_merge.length === 0) continue;
+    if (t.status !== 'needs-review' && t.status !== 'done') continue;
+    for (const partnerId of t.co_merge) {
+      const partner = doc.tasks.find((x) => x.id === partnerId);
+      if (partner && partner.status !== t.status && partner.status !== 'done') {
+        coMergeWarnings.push(`${t.id} (${t.status}) must co-merge with ${partnerId} (${partner.status})`);
+      }
+    }
+  }
+  if (coMergeWarnings.length > 0) {
+    console.log(`Co-merge warnings (${coMergeWarnings.length}):`);
+    for (const w of coMergeWarnings) console.log(`  ! ${w}`);
   }
   console.log(`Worktrees (${worktrees.length}):`);
   for (const w of worktrees) {

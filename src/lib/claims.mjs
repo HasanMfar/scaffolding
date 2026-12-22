@@ -5,6 +5,7 @@ import {
   ensureDir,
   formatFileTimestamp,
   formatUtcTimestamp,
+  getModelFamily,
   patternsOverlap,
   readJson,
   toPosixPath,
@@ -266,24 +267,13 @@ export function selectNextTask(
     const activeClaimMap = new Map(activeClaims.map((c) => [c.task_id, c]));
     const skipped = [];
 
-    for (const task of tasks) {
-      if (milestone && task.milestone !== milestone) continue;
-      if (task.status !== targetStatus) continue;
-      if (tier !== 'T3' && task.tier !== tier) continue;
-
-      if (tier !== 'T3') {
-        const unmetDeps = (task.depends_on || []).filter((depId) => {
-          const dep = taskMap.get(depId);
-          return !dep || dep.status !== 'done';
-        });
-        if (unmetDeps.length > 0) {
-          skipped.push({ task_id: task.id, reason: 'unmet_dependencies', details: unmetDeps });
-          continue;
-        }
-      }
-
-      const existing = activeClaimMap.get(task.id);
-      if (tier === 'T3') {
+    if (tier === 'T3') {
+      const auditorFamily = getModelFamily(model);
+      const t3Candidates = [];
+      for (const task of tasks) {
+        if (milestone && task.milestone !== milestone) continue;
+        if (task.status !== targetStatus) continue;
+        const existing = activeClaimMap.get(task.id);
         if (existing) {
           const auditorExpired =
             existing.auditor && existing.auditor.expires_at
@@ -298,46 +288,99 @@ export function selectNextTask(
             continue;
           }
         }
-        if (!claim) {
-          return { task, claim: existing || null, reaped, skipped };
-        }
-        const claimedAt = formatUtcTimestamp(now);
-        const expiresAt = formatUtcTimestamp(new Date(now.getTime() + leaseTtlMinutes * 60 * 1000));
-        const claimPath = getClaimPath(gitCommonDir, task.id);
-        if (existing) {
-          const updated = {
-            ...existing,
-            auditor: {
-              agent,
-              ide,
-              model,
-              worktree: toPosixPath(worktree || process.cwd()),
-              branch: branch || 'unknown',
-              pid,
-              claimed_at: claimedAt,
-              expires_at: expiresAt,
-            },
-          };
-          atomicWriteFile(claimPath, JSON.stringify(updated, null, 2) + '\n');
-          return { task, claim: updated, reaped, skipped };
-        }
-        const record = buildClaimRecord(gitCommonDir, {
-          taskId: task.id,
-          agent,
-          ide,
-          model,
-          tier: 'T3',
-          worktree,
-          branch,
-          pid,
-          allowedFiles: [],
-          leaseTtlMinutes,
-          now,
-        });
-        writeNewClaimExclusive(claimPath, record);
-        return { task, claim: record, reaped, skipped };
+        const builderFamily = existing ? getModelFamily(existing.model) : 'unknown';
+        const sameFamily =
+          auditorFamily !== 'unknown' && builderFamily !== 'unknown' && auditorFamily === builderFamily;
+        t3Candidates.push({ task, existing, builderFamily, sameFamily });
       }
 
+      if (t3Candidates.length === 0) {
+        return { task: null, claim: null, reaped, skipped };
+      }
+
+      // Prefer a candidate built by a different model family than the auditor
+      const chosen = t3Candidates.find((c) => !c.sameFamily) || t3Candidates[0];
+      const { task, existing, builderFamily, sameFamily } = chosen;
+      if (!claim) {
+        return {
+          task,
+          claim: existing || null,
+          reaped,
+          skipped,
+          sameFamilyWarning: sameFamily,
+          builderFamily,
+          auditorFamily,
+        };
+      }
+      const claimedAt = formatUtcTimestamp(now);
+      const expiresAt = formatUtcTimestamp(new Date(now.getTime() + leaseTtlMinutes * 60 * 1000));
+      const claimPath = getClaimPath(gitCommonDir, task.id);
+      if (existing) {
+        const updated = {
+          ...existing,
+          auditor: {
+            agent,
+            ide,
+            model,
+            family: auditorFamily,
+            worktree: toPosixPath(worktree || process.cwd()),
+            branch: branch || 'unknown',
+            pid,
+            claimed_at: claimedAt,
+            expires_at: expiresAt,
+          },
+        };
+        atomicWriteFile(claimPath, JSON.stringify(updated, null, 2) + '\n');
+        return {
+          task,
+          claim: updated,
+          reaped,
+          skipped,
+          sameFamilyWarning: sameFamily,
+          builderFamily,
+          auditorFamily,
+        };
+      }
+      const record = buildClaimRecord(gitCommonDir, {
+        taskId: task.id,
+        agent,
+        ide,
+        model,
+        tier: 'T3',
+        worktree,
+        branch,
+        pid,
+        allowedFiles: [],
+        leaseTtlMinutes,
+        now,
+      });
+      writeNewClaimExclusive(claimPath, record);
+      return {
+        task,
+        claim: record,
+        reaped,
+        skipped,
+        sameFamilyWarning: sameFamily,
+        builderFamily,
+        auditorFamily,
+      };
+    }
+
+    for (const task of tasks) {
+      if (milestone && task.milestone !== milestone) continue;
+      if (task.status !== targetStatus) continue;
+      if (task.tier !== tier) continue;
+
+      const unmetDeps = (task.depends_on || []).filter((depId) => {
+        const dep = taskMap.get(depId);
+        return !dep || dep.status !== 'done';
+      });
+      if (unmetDeps.length > 0) {
+        skipped.push({ task_id: task.id, reason: 'unmet_dependencies', details: unmetDeps });
+        continue;
+      }
+
+      const existing = activeClaimMap.get(task.id);
       if (existing) {
         skipped.push({ task_id: task.id, reason: 'already_claimed', details: existing.agent });
         continue;

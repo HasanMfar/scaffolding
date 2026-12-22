@@ -35,6 +35,7 @@ Standard operating playbook for running multiple coding agents/IDEs in parallel 
        --criteria "Unit tests pass; diff <= 150 lines"
      ```
    - **Data / generated-asset tasks:** Always pass a custom `--diff-budget <N>` (e.g. `--diff-budget 2000`) when a task intentionally modifies generated files (`sprites.js`, `vocab.js`, `content_fa.json`, lockfiles, etc.) so `harness verify` does not fail on the default 150-line budget.
+   - **Per-task checks & paired merges:** Pass `--check-cmd "..."` (repeatable) to run task-specific zero-token assertions inside `harness verify` before creating the T3 packet, and `--co-merge "T-001,..."` when two branches must be merged together into `main`.
 
 3. **Isolate & Auto-Pick or Claim in Tier 2 (fresh session per task):**
    ```powershell

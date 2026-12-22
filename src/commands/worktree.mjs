@@ -36,6 +36,9 @@ Subcommands:
       if (res.includes.copied.length > 0) {
         console.log(`Copied from .worktreeinclude: ${res.includes.copied.join(', ')}`);
       }
+      if (res.retargetedClaim) {
+        console.log(`Retargeted existing main-worktree claim for ${res.slot.task_id} to ${res.worktreePath}.`);
+      }
       console.log(`Next: cd "${res.worktreePath}" && harness task claim ${res.slot.task_id} --agent <agent> --ide <ide> --model <model>`);
     }
     return 0;

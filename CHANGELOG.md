@@ -4,6 +4,14 @@ All notable changes to **Scaffolding (`harness`)** are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-22
+
+### Added & Fixed
+- **Per-task custom check command (`--check-cmd`):** `harness task add` accepts repeatable `--check-cmd "..."` commands (stored as `check_cmds`). `harness verify <id>` executes them with zero tokens before building the Tier 3 packet, failing fast on asset/domain invariants.
+- **Builder model family visibility & smart T3 picking:** `harness status` and `harness task list` display `family=<modelFamily>` for active claims. `harness task next --tier T3 --claim --model <m>` prefers a `needs-review` task built by a different model family and warns upfront if only same-family tasks remain.
+- **Paired task `--co-merge` warnings:** `harness task add --co-merge "L-002,..."` tracks paired branches; `harness task list`, `harness task show`, `harness status`, and `harness audit --verdict pass` warn when a task must be merged together with a partner.
+- **Automatic main-worktree claim retargeting:** `harness worktree add <ID>` automatically retargets an existing active claim stuck on `main` to the newly created linked worktree path and branch.
+
 ## [1.2.0] - 2026-12-22
 
 ### Fixed & Added

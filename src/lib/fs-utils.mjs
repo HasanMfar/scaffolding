@@ -431,3 +431,15 @@ export function formatUtcTimestamp(date = new Date()) {
 export function formatFileTimestamp(date = new Date()) {
   return date.toISOString().replace(/[:.]/g, '-');
 }
+
+export function getModelFamily(modelName) {
+  const m = String(modelName || '').toLowerCase();
+  if (!m || m === 'unknown') return 'unknown';
+  if (m.includes('claude') || m.includes('sonnet') || m.includes('opus') || m.includes('haiku')) return 'anthropic';
+  if (m.includes('gemini')) return 'google';
+  if (m.includes('gpt') || m.includes('o1') || m.includes('o3') || m.includes('o4') || m.includes('codex')) return 'openai';
+  if (m.includes('deepseek')) return 'deepseek';
+  if (m.includes('qwen')) return 'qwen';
+  if (m.includes('llama')) return 'meta';
+  return m.split(/[-_/: ]/)[0];
+}

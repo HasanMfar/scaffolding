@@ -17,7 +17,7 @@ import { runAuditCommand } from '../src/commands/audit.mjs';
 import { runHooksCommand } from '../src/commands/hooks.mjs';
 import { runStatusCommand } from '../src/commands/status.mjs';
 
-const VERSION = '1.2.0';
+const VERSION = '1.3.0';
 
 function printMainHelp() {
   console.log(`harness v${VERSION} — Multi-Agent Coding Harness (Zero-Dependency, Windows-Native)

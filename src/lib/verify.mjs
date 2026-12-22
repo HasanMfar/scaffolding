@@ -4,10 +4,13 @@ import {
   atomicWriteFile,
   ensureDir,
   formatUtcTimestamp,
+  getModelFamily,
   matchesAnyGlob,
   normalizeNewlines,
   toPosixPath,
 } from './fs-utils.mjs';
+
+export { getModelFamily };
 import {
   getFileAtRef,
   getRepoContext,
@@ -37,18 +40,6 @@ import {
 
 const SKIPPED_TEST_RE =
   /\b(?:it|test|describe|suite)\.(?:skip|only|todo)\s*\(|\bt\.(?:skip|todo)\s*\(|\bx(?:it|test|describe)\s*\(|@pytest\.mark\.skip\b|\b(?:it|test|describe|suite)\s*\([^)]*,\s*\{[^}]*\b(?:skip|todo)\s*:(?!\s*false\b)/;
-
-export function getModelFamily(modelName) {
-  const m = String(modelName || '').toLowerCase();
-  if (!m || m === 'unknown') return 'unknown';
-  if (m.includes('claude') || m.includes('sonnet') || m.includes('opus') || m.includes('haiku')) return 'anthropic';
-  if (m.includes('gemini')) return 'google';
-  if (m.includes('gpt') || m.includes('o1') || m.includes('o3') || m.includes('o4') || m.includes('codex')) return 'openai';
-  if (m.includes('deepseek')) return 'deepseek';
-  if (m.includes('qwen')) return 'qwen';
-  if (m.includes('llama')) return 'meta';
-  return m.split(/[-_/: ]/)[0];
-}
 
 export function renderVerificationPacket({
   task,
@@ -341,17 +332,33 @@ export function verifyTask(
     }
   }
 
-  // 8. Run deterministic zero-token validation commands (check-done, falling back to check-fast)
+  // 8. Run per-task custom checks (--check-cmd) first, then global check-done (falling back to check-fast)
+  const taskCheckCmds = Array.isArray(task.check_cmds) ? task.check_cmds.filter(Boolean) : [];
+  let commandResults = [];
+  if (!skipCommands && taskCheckCmds.length > 0) {
+    const taskCmdRun = runCommandList(taskCheckCmds, { cwd: ctx.repoRoot, label: 'task-check' });
+    commandResults.push(...taskCmdRun.results);
+    for (const r of taskCmdRun.results) {
+      checkLogs.push(
+        `=== TASK CHECK: ${r.command} (exit=${r.exitCode}, ${r.durationMs}ms) ===\n` +
+          `${r.stdout || '(no stdout)'}\n` +
+          (r.stderr ? `--- STDERR ---\n${r.stderr}\n` : ''),
+      );
+      if (!r.ok) {
+        failures.push(`Task-specific check failed (--check-cmd): \`${r.command}\` exited with code ${r.exitCode}.`);
+      }
+    }
+  }
+
   const commandsToRun = skipCommands
     ? []
     : cfg.commands.checkDone && cfg.commands.checkDone.length > 0
       ? cfg.commands.checkDone
       : cfg.commands.checkFast || [];
 
-  let commandResults = [];
   if (commandsToRun.length > 0) {
     const cmdRun = runCommandList(commandsToRun, { cwd: ctx.repoRoot, label: 'check-done' });
-    commandResults = cmdRun.results;
+    commandResults.push(...cmdRun.results);
     for (const r of cmdRun.results) {
       checkLogs.push(
         `=== COMMAND: ${r.command} (exit=${r.exitCode}, ${r.durationMs}ms) ===\n` +
